@@ -87,6 +87,10 @@ void preview_update_trackbar(EDITP *ep);
 
 void preview_set_frame_ex(EDITP *ep, int w, int h, void *bgr_bits,
                           const short *audio_pcm, int total_short_samples);
+void preview_set_frame_scaled_ex(EDITP *ep, int w, int h, int dib_w, int dib_h,
+                                 void *bgr_bits, const short *audio_pcm,
+                                 int total_short_samples);
+BOOL preview_get_play_target_size(HWND hwnd, int w, int h, int *out_dib_w, int *out_dib_h);
 void preview_set_frame(int w, int h, void *bgr_bits);
 
 void preview_layout(HWND hwnd, RECT *out);

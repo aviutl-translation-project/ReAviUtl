@@ -47,6 +47,7 @@ static AviUtlSystemConfig g_sys_cfg = {
 static uint32_t g_preview_flags = PREVIEW_FLAG_AUDIO | PREVIEW_FLAG_SIZEAUTO;
 static int g_zoom = PREVIEW_ZOOM_100;
 static BOOL g_peek_unfiltered = FALSE;
+static BOOL g_preview_playing = FALSE;
 
 // current frame & audio waveform buffers
 static EDITP *g_cur_ep = NULL;
@@ -54,6 +55,8 @@ static BITMAPINFO g_bmi;
 static void *g_frame_bits = NULL;
 static int g_frame_w = 0;
 static int g_frame_h = 0;
+static int g_dib_w = 0;
+static int g_dib_h = 0;
 static short *g_audio_pcm = NULL;
 static int g_audio_cap = 0;
 static int g_audio_shorts = 0;
@@ -583,6 +586,7 @@ BOOL preview_is_effectively_nofilter(EDITP *ep)
 
 void preview_set_playing_state(BOOL playing)
 {
+    g_preview_playing = playing ? TRUE : FALSE;
     if (g_hwnd_btn_play && IsWindow(g_hwnd_btn_play))
     {
         HICON ico = playing ? (g_icon_stop ? g_icon_stop : g_icon_play) : g_icon_play;
@@ -900,17 +904,20 @@ void preview_update_trackbar(EDITP *ep)
 
 // 0x00461ea0, frame blit, waveform, and status icons
 
-void preview_set_frame_ex(EDITP *ep, int w, int h, void *bgr_bits,
-                          const short *audio_pcm, int total_short_samples)
+void preview_set_frame_scaled_ex(EDITP *ep, int w, int h, int dib_w, int dib_h,
+                                 void *bgr_bits, const short *audio_pcm,
+                                 int total_short_samples)
 {
     g_cur_ep = ep;
     ZeroMemory(&g_bmi, sizeof(g_bmi));
 
-    if (!ep || !editp_is_editing(ep) || !bgr_bits || w <= 0 || h <= 0)
+    if (!ep || !editp_is_editing(ep) || !bgr_bits || w <= 0 || h <= 0 || dib_w <= 0 || dib_h <= 0)
     {
         g_frame_bits = NULL;
         g_frame_w = 0;
         g_frame_h = 0;
+        g_dib_w = 0;
+        g_dib_h = 0;
         g_audio_shorts = 0;
         g_preview_flags &= ~(PREVIEW_FLAG_EDITING | PREVIEW_FLAG_AT_SELECT_S |
                              PREVIEW_FLAG_AT_SELECT_E | PREVIEW_FLAG_AT_DELFRAME);
@@ -921,14 +928,16 @@ void preview_set_frame_ex(EDITP *ep, int w, int h, void *bgr_bits,
     }
 
     g_bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    g_bmi.bmiHeader.biWidth = w;
-    g_bmi.bmiHeader.biHeight = h; // bottom-up DIB
+    g_bmi.bmiHeader.biWidth = dib_w;
+    g_bmi.bmiHeader.biHeight = dib_h; // bottom-up DIB
     g_bmi.bmiHeader.biPlanes = 1;
     g_bmi.bmiHeader.biBitCount = 24;
     g_bmi.bmiHeader.biCompression = BI_RGB;
     g_frame_bits = bgr_bits;
     g_frame_w = w;
     g_frame_h = h;
+    g_dib_w = dib_w;
+    g_dib_h = dib_h;
 
     // copy PCM16 samples for current frame's waveform
     if (audio_pcm && total_short_samples > 0)
@@ -986,6 +995,12 @@ void preview_set_frame_ex(EDITP *ep, int w, int h, void *bgr_bits,
     }
 
     preview_update_trackbar(ep);
+}
+
+void preview_set_frame_ex(EDITP *ep, int w, int h, void *bgr_bits,
+                          const short *audio_pcm, int total_short_samples)
+{
+    preview_set_frame_scaled_ex(ep, w, h, w, h, bgr_bits, audio_pcm, total_short_samples);
 }
 
 void preview_set_frame(int w, int h, void *bgr_bits)
@@ -1109,6 +1124,32 @@ static void compute_zoom_geometry(int client_w, int avail_h, int w, int h)
         g_dst_w = vis_w * mul;
         g_dst_h = vis_h * mul;
     }
+}
+
+BOOL preview_get_play_target_size(HWND hwnd, int w, int h, int *out_dib_w, int *out_dib_h)
+{
+    RECT rc;
+    int avail_h;
+    if (!hwnd || !IsWindow(hwnd) || w <= 0 || h <= 0)
+        return FALSE;
+    GetClientRect(hwnd, &rc);
+    avail_h = rc.bottom - PREVIEW_BOTTOM_BAR_H;
+    if (g_preview_flags & PREVIEW_FLAG_AUDIO)
+    {
+        avail_h -= PREVIEW_AUDIO_WAVE_H;
+    }
+    if (rc.right <= 0 || avail_h <= 0)
+        return FALSE;
+    compute_zoom_geometry(rc.right, avail_h, w, h);
+    if (g_src_vis_w == w && g_src_vis_h == h &&
+        g_dst_w > 0 && g_dst_h > 0 &&
+        (g_dst_w < w || g_dst_h < h))
+    {
+        if (out_dib_w) *out_dib_w = g_dst_w;
+        if (out_dib_h) *out_dib_h = g_dst_h;
+        return TRUE;
+    }
+    return FALSE;
 }
 
 // 0x00412300, client to image coordinate mapping
@@ -1302,29 +1343,57 @@ void preview_paint(HWND hwnd, HDC hdc)
     // blit bottom-up BGR24 DIB (top-left crop -> YSrc = g_frame_h - g_src_vis_h)
     if (g_dst_w > 0 && g_dst_h > 0)
     {
-        int y_src = g_frame_h - g_src_vis_h;
-        if (g_zoom == PREVIEW_ZOOM_100)
+        if (g_dib_w == g_dst_w && g_dib_h == g_dst_h &&
+            g_src_vis_w == g_frame_w && g_src_vis_h == g_frame_h)
         {
             SetDIBitsToDevice(hdc,
                               g_dst_x, g_dst_y,
-                              (DWORD)g_src_vis_w, (DWORD)g_src_vis_h,
-                              0, y_src, 0, (UINT)g_frame_h,
+                              (DWORD)g_dst_w, (DWORD)g_dst_h,
+                              0, 0, 0, (UINT)g_dib_h,
                               g_frame_bits, &g_bmi, DIB_RGB_COLORS);
         }
-        else
+        else if (g_dib_w == g_frame_w && g_dib_h == g_frame_h)
         {
-            if (g_zoom == PREVIEW_ZOOM_WINDOW)
+            int y_src = g_frame_h - g_src_vis_h;
+            if (g_zoom == PREVIEW_ZOOM_100)
             {
-                SetStretchBltMode(hdc, HALFTONE);
-                SetBrushOrgEx(hdc, 0, 0, NULL);
+                SetDIBitsToDevice(hdc,
+                                  g_dst_x, g_dst_y,
+                                  (DWORD)g_src_vis_w, (DWORD)g_src_vis_h,
+                                  0, y_src, 0, (UINT)g_frame_h,
+                                  g_frame_bits, &g_bmi, DIB_RGB_COLORS);
             }
             else
             {
-                SetStretchBltMode(hdc, COLORONCOLOR);
+                if (g_zoom == PREVIEW_ZOOM_WINDOW && !g_preview_playing)
+                {
+                    SetStretchBltMode(hdc, HALFTONE);
+                    SetBrushOrgEx(hdc, 0, 0, NULL);
+                }
+                else
+                {
+                    SetStretchBltMode(hdc, COLORONCOLOR);
+                }
+                StretchDIBits(hdc,
+                              g_dst_x, g_dst_y, g_dst_w, g_dst_h,
+                              0, y_src, g_src_vis_w, g_src_vis_h,
+                              g_frame_bits, &g_bmi, DIB_RGB_COLORS, SRCCOPY);
             }
+        }
+        else
+        {
+            int sw = (int)(((long long)g_src_vis_w * g_dib_w) / g_frame_w);
+            int sh = (int)(((long long)g_src_vis_h * g_dib_h) / g_frame_h);
+            int y_src;
+            if (sw < 1) sw = 1;
+            if (sh < 1) sh = 1;
+            if (sw > g_dib_w) sw = g_dib_w;
+            if (sh > g_dib_h) sh = g_dib_h;
+            y_src = g_dib_h - sh;
+            SetStretchBltMode(hdc, COLORONCOLOR);
             StretchDIBits(hdc,
                           g_dst_x, g_dst_y, g_dst_w, g_dst_h,
-                          0, y_src, g_src_vis_w, g_src_vis_h,
+                          0, y_src, sw, sh,
                           g_frame_bits, &g_bmi, DIB_RGB_COLORS, SRCCOPY);
         }
 

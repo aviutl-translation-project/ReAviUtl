@@ -54,6 +54,8 @@ static size_t g_preview_bgr_cap = 0;
 static short *g_audio_buf = NULL;
 static int g_audio_buf_cap = 0;
 static BOOL g_playing = FALSE;
+static BOOL g_play_timer_hi_res = FALSE;
+static DWORD g_last_play_title_tick = 0;
 static BOOL g_dragging_canvas = FALSE;
 static BOOL g_peeking_unfiltered = FALSE;
 static BOOL g_smoke_exit = FALSE;
@@ -421,8 +423,15 @@ static void refresh_current_frame(HWND hwnd)
         preview_auto_resize(hwnd, g_editp, FALSE);
     }
 
-    stride = (w * 3 + 3) & ~3;
-    need = (size_t)stride * (size_t)h;
+    int dib_w = w, dib_h = h;
+    BOOL use_scaled = FALSE;
+    if (g_playing && preview_get_play_target_size(hwnd, w, h, &dib_w, &dib_h))
+    {
+        use_scaled = TRUE;
+    }
+
+    stride = (dib_w * 3 + 3) & ~3;
+    need = (size_t)stride * (size_t)dib_h;
     if (need > g_preview_bgr_cap || !g_preview_bgr)
     {
         unsigned char *nb = (unsigned char *)realloc(g_preview_bgr, need);
@@ -432,8 +441,16 @@ static void refresh_current_frame(HWND hwnd)
         g_preview_bgr_cap = need;
     }
 
-    yc2rgb_dib24(g_preview_bgr, stride, editp_get_ycp_edit(g_editp),
-                 max_w, w, h, TRUE);
+    if (use_scaled)
+    {
+        yc2rgb_dib24_scaled(g_preview_bgr, stride, dib_w, dib_h,
+                            editp_get_ycp_edit(g_editp), max_w, w, h, TRUE);
+    }
+    else
+    {
+        yc2rgb_dib24(g_preview_bgr, stride, editp_get_ycp_edit(g_editp),
+                     max_w, w, h, TRUE);
+    }
     editp_set_display_size(g_editp, w, h);
 
     // decode/mix current frame PCM16 audio when waveform display is enabled
@@ -467,8 +484,22 @@ static void refresh_current_frame(HWND hwnd)
         }
     }
 
-    preview_set_frame_ex(g_editp, w, h, g_preview_bgr, wave_pcm, wave_shorts);
-    update_window_title(hwnd);
+    if (use_scaled)
+    {
+        preview_set_frame_scaled_ex(g_editp, w, h, dib_w, dib_h, g_preview_bgr, wave_pcm, wave_shorts);
+    }
+    else
+    {
+        preview_set_frame_ex(g_editp, w, h, g_preview_bgr, wave_pcm, wave_shorts);
+    }
+    {
+        DWORD now_t = GetTickCount();
+        if (!g_playing || (DWORD)(now_t - g_last_play_title_tick) >= 100u)
+        {
+            g_last_play_title_tick = now_t;
+            update_window_title(hwnd);
+        }
+    }
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -1007,6 +1038,11 @@ static void stop_playback(HWND hwnd)
     {
         KillTimer(hwnd, PLAY_TIMER_ID);
     }
+    if (g_play_timer_hi_res)
+    {
+        timeEndPeriod(1);
+        g_play_timer_hi_res = FALSE;
+    }
     if (g_waveout)
     {
         HWAVEOUT hwo = g_waveout;
@@ -1029,7 +1065,14 @@ static void stop_playback(HWND hwnd)
     if (was_playing)
     {
         preview_set_playing_state(FALSE);
-        InvalidateRect(hwnd, NULL, FALSE);
+        if (!g_smoke_exit && IsWindowVisible(hwnd) && g_editp && editp_is_editing(g_editp))
+        {
+            refresh_current_frame(hwnd);
+        }
+        else
+        {
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
     }
 }
 
@@ -1375,7 +1418,12 @@ static void toggle_playback(HWND hwnd)
         }
     }
 
-    SetTimer(hwnd, PLAY_TIMER_ID, 15, NULL);
+    if (!g_play_timer_hi_res)
+    {
+        timeBeginPeriod(1);
+        g_play_timer_hi_res = TRUE;
+    }
+    SetTimer(hwnd, PLAY_TIMER_ID, 4, NULL);
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -3755,6 +3803,7 @@ static LRESULT CALLBACK AviUtlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 editp_set_frame(g_editp, target_f);
                 plugin_manager_notify_update(g_editp);
                 refresh_current_frame(hwnd);
+                UpdateWindow(hwnd);
             }
         }
         return 0;
