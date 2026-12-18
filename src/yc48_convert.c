@@ -1,7 +1,9 @@
 #include <string.h>
+#include <emmintrin.h>
 
 #include "yc48_convert.h"
 #include "color_plugin.h"
+#include "exfunc.h"
 
 static BOOL g_yuy2_limit = FALSE;
 
@@ -129,11 +131,100 @@ BOOL __cdecl yc2rgb(PIXEL *pixelp, PIXEL_YC *ycp, int w)
     return TRUE;
 }
 
+typedef struct Rgb2YcDib24Ctx
+{
+    PIXEL_YC *ycp;
+    int yc_stride;
+    const unsigned char *dib_bgr;
+    int dib_stride;
+    int w;
+    int h;
+    BOOL bottom_up;
+} Rgb2YcDib24Ctx;
+
+static void __cdecl rgb2yc_dib24_mt(int thread_id, int thread_num, void *param1, void *param2)
+{
+    (void)param2;
+    const Rgb2YcDib24Ctx *ctx = (const Rgb2YcDib24Ctx *)param1;
+    int y0 = (ctx->h * thread_id) / thread_num;
+    int y1 = (ctx->h * (thread_id + 1)) / thread_num;
+    int w = ctx->w;
+
+    const __m128i c_yr  = _mm_set1_epi32(4918);
+    const __m128i c_yg  = _mm_set1_epi32(9655);
+    const __m128i c_yb  = _mm_set1_epi32(1875);
+    const __m128i b_yr  = _mm_set1_epi32(354);
+    const __m128i b_yg  = _mm_set1_epi32(585);
+    const __m128i b_yb  = _mm_set1_epi32(523);
+
+    const __m128i c_cbr = _mm_set1_epi32(-2775);
+    const __m128i c_cbg = _mm_set1_epi32(-5449);
+    const __m128i c_cbb = _mm_set1_epi32(8224);
+    const __m128i b_cbr = _mm_set1_epi32(240);
+    const __m128i b_cbg = _mm_set1_epi32(515);
+    const __m128i b_cbb = _mm_set1_epi32(256);
+
+    const __m128i c_crr = _mm_set1_epi32(8224);
+    const __m128i c_crg = _mm_set1_epi32(-6887);
+    const __m128i c_crb = _mm_set1_epi32(-1337);
+    const __m128i b_crr = _mm_set1_epi32(256);
+    const __m128i b_crg = _mm_set1_epi32(110);
+    const __m128i b_crb = _mm_set1_epi32(646);
+
+    for (int y = y0; y < y1; y++)
+    {
+        int src_y = ctx->bottom_up ? (ctx->h - 1 - y) : y;
+        const unsigned char *src = ctx->dib_bgr + (size_t)src_y * (size_t)ctx->dib_stride;
+        PIXEL_YC *dst = ctx->ycp + (size_t)y * (size_t)ctx->yc_stride;
+        int x = 0;
+        for (; x + 4 <= w; x += 4)
+        {
+            const unsigned char *s = src + x * 3;
+            __m128i vr = _mm_setr_epi32(s[2], s[5], s[8], s[11]);
+            __m128i vg = _mm_setr_epi32(s[1], s[4], s[7], s[10]);
+            __m128i vb = _mm_setr_epi32(s[0], s[3], s[6], s[9]);
+
+            __m128i vy = _mm_add_epi32(
+                _mm_add_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vr, c_yr), b_yr), 10),
+                              _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vg, c_yg), b_yg), 10)),
+                _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vb, c_yb), b_yb), 10));
+            __m128i vcb = _mm_add_epi32(
+                _mm_add_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vr, c_cbr), b_cbr), 10),
+                              _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vg, c_cbg), b_cbg), 10)),
+                _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vb, c_cbb), b_cbb), 10));
+            __m128i vcr = _mm_add_epi32(
+                _mm_add_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vr, c_crr), b_crr), 10),
+                              _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vg, c_crg), b_crg), 10)),
+                _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(vb, c_crb), b_crb), 10));
+
+            __m128i y16 = _mm_packs_epi32(vy, vy);
+            __m128i cb16 = _mm_packs_epi32(vcb, vcb);
+            __m128i cr16 = _mm_packs_epi32(vcr, vcr);
+
+            short ay[4], acb[4], acr[4];
+            _mm_storel_epi64((__m128i *)ay, y16);
+            _mm_storel_epi64((__m128i *)acb, cb16);
+            _mm_storel_epi64((__m128i *)acr, cr16);
+            for (int k = 0; k < 4; k++)
+            {
+                dst[x + k].y = ay[k];
+                dst[x + k].cb = acb[k];
+                dst[x + k].cr = acr[k];
+            }
+        }
+        for (; x < w; x++)
+        {
+            rgb_to_yc_pixel(src[x * 3 + 2], src[x * 3 + 1], src[x * 3 + 0], &dst[x]);
+        }
+    }
+}
+
 BOOL rgb2yc_dib24(PIXEL_YC *ycp, int yc_stride,
                   const unsigned char *dib_bgr, int dib_stride,
                   int w, int h, BOOL bottom_up)
 {
-    int x, y;
+    Rgb2YcDib24Ctx ctx;
+    EXFUNC *ef;
     if (!ycp || !dib_bgr || w <= 0 || h <= 0)
     {
         return FALSE;
@@ -146,24 +237,113 @@ BOOL rgb2yc_dib24(PIXEL_YC *ycp, int yc_stride,
     {
         dib_stride = (w * 3 + 3) & ~3;
     }
-    for (y = 0; y < h; y++)
+    ctx.ycp = ycp;
+    ctx.yc_stride = yc_stride;
+    ctx.dib_bgr = dib_bgr;
+    ctx.dib_stride = dib_stride;
+    ctx.w = w;
+    ctx.h = h;
+    ctx.bottom_up = bottom_up;
+
+    ef = exfunc_get_table();
+    if (h >= 64 && ef && ef->exec_multi_thread_func)
     {
-        int src_y = bottom_up ? (h - 1 - y) : y;
-        const unsigned char *src = dib_bgr + (size_t)src_y * (size_t)dib_stride;
-        PIXEL_YC *dst = ycp + (size_t)y * (size_t)yc_stride;
-        for (x = 0; x < w; x++)
-        {
-            rgb_to_yc_pixel(src[x * 3 + 2], src[x * 3 + 1], src[x * 3 + 0], &dst[x]);
-        }
+        ef->exec_multi_thread_func(rgb2yc_dib24_mt, &ctx, NULL);
+    }
+    else
+    {
+        rgb2yc_dib24_mt(0, 1, &ctx, NULL);
     }
     return TRUE;
+}
+
+static __inline void yc2rgb_4px_sse2(
+    const PIXEL_YC *p0,
+    const PIXEL_YC *p1,
+    const PIXEL_YC *p2,
+    const PIXEL_YC *p3,
+    unsigned char *dst)
+{
+    const __m128i c_r = _mm_set1_epi32((22881 << 16) | 16320);
+    const __m128i c_b = _mm_set1_epi32((28919 << 16) | 16320);
+    const __m128i c_gy = _mm_set1_epi32(16320);
+    const __m128i c_guv = _mm_setr_epi16(-5616, -11655, -5616, -11655, -5616, -11655, -5616, -11655);
+    const __m128i v_bias = _mm_set1_epi32(131072);
+
+    __m128i y_cr = _mm_setr_epi16(p0->y, p0->cr, p1->y, p1->cr, p2->y, p2->cr, p3->y, p3->cr);
+    __m128i y_cb = _mm_setr_epi16(p0->y, p0->cb, p1->y, p1->cb, p2->y, p2->cb, p3->y, p3->cb);
+    __m128i cb_cr = _mm_setr_epi16(p0->cb, p0->cr, p1->cb, p1->cr, p2->cb, p2->cr, p3->cb, p3->cr);
+    __m128i y_z = _mm_setr_epi16(p0->y, 0, p1->y, 0, p2->y, 0, p3->y, 0);
+
+    __m128i r32 = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(y_cr, c_r), v_bias), 18);
+    __m128i b32 = _mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(y_cb, c_b), v_bias), 18);
+    __m128i g32 = _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32(_mm_madd_epi16(y_z, c_gy), _mm_madd_epi16(cb_cr, c_guv)), v_bias), 18);
+
+    __m128i rb16 = _mm_packs_epi32(b32, r32);
+    __m128i g16 = _mm_packs_epi32(g32, g32);
+    __m128i rb8 = _mm_packus_epi16(rb16, rb16);
+    __m128i g8 = _mm_packus_epi16(g16, g16);
+
+    unsigned int b_pack = (unsigned int)_mm_cvtsi128_si32(rb8);
+    unsigned int r_pack = (unsigned int)_mm_cvtsi128_si32(_mm_srli_si128(rb8, 4));
+    unsigned int g_pack = (unsigned int)_mm_cvtsi128_si32(g8);
+
+    dst[0] = (unsigned char)(b_pack);
+    dst[1] = (unsigned char)(g_pack);
+    dst[2] = (unsigned char)(r_pack);
+    dst[3] = (unsigned char)(b_pack >> 8);
+    dst[4] = (unsigned char)(g_pack >> 8);
+    dst[5] = (unsigned char)(r_pack >> 8);
+    dst[6] = (unsigned char)(b_pack >> 16);
+    dst[7] = (unsigned char)(g_pack >> 16);
+    dst[8] = (unsigned char)(r_pack >> 16);
+    dst[9] = (unsigned char)(b_pack >> 24);
+    dst[10] = (unsigned char)(g_pack >> 24);
+    dst[11] = (unsigned char)(r_pack >> 24);
+}
+
+typedef struct Yc2RgbDib24Ctx
+{
+    unsigned char *dib_bgr;
+    int dib_stride;
+    const PIXEL_YC *ycp;
+    int yc_stride;
+    int w;
+    int h;
+    BOOL bottom_up;
+} Yc2RgbDib24Ctx;
+
+static void __cdecl yc2rgb_dib24_mt(int thread_id, int thread_num, void *param1, void *param2)
+{
+    (void)param2;
+    const Yc2RgbDib24Ctx *ctx = (const Yc2RgbDib24Ctx *)param1;
+    int y0 = (ctx->h * thread_id) / thread_num;
+    int y1 = (ctx->h * (thread_id + 1)) / thread_num;
+    int y, x;
+    int w = ctx->w;
+
+    for (y = y0; y < y1; y++)
+    {
+        int dst_y = ctx->bottom_up ? (ctx->h - 1 - y) : y;
+        unsigned char *dst = ctx->dib_bgr + (size_t)dst_y * (size_t)ctx->dib_stride;
+        const PIXEL_YC *src = ctx->ycp + (size_t)y * (size_t)ctx->yc_stride;
+        for (x = 0; x + 4 <= w; x += 4)
+        {
+            yc2rgb_4px_sse2(&src[x], &src[x + 1], &src[x + 2], &src[x + 3], dst + x * 3);
+        }
+        for (; x < w; x++)
+        {
+            yc_to_bgr_bytes(&src[x], &dst[x * 3 + 0], &dst[x * 3 + 1], &dst[x * 3 + 2]);
+        }
+    }
 }
 
 BOOL yc2rgb_dib24(unsigned char *dib_bgr, int dib_stride,
                   const PIXEL_YC *ycp, int yc_stride,
                   int w, int h, BOOL bottom_up)
 {
-    int x, y;
+    Yc2RgbDib24Ctx ctx;
+    EXFUNC *ef;
     if (!dib_bgr || !ycp || w <= 0 || h <= 0)
     {
         return FALSE;
@@ -176,15 +356,140 @@ BOOL yc2rgb_dib24(unsigned char *dib_bgr, int dib_stride,
     {
         dib_stride = (w * 3 + 3) & ~3;
     }
-    for (y = 0; y < h; y++)
+    ctx.dib_bgr = dib_bgr;
+    ctx.dib_stride = dib_stride;
+    ctx.ycp = ycp;
+    ctx.yc_stride = yc_stride;
+    ctx.w = w;
+    ctx.h = h;
+    ctx.bottom_up = bottom_up;
+
+    ef = exfunc_get_table();
+    if (h >= 64 && ef && ef->exec_multi_thread_func)
     {
-        int dst_y = bottom_up ? (h - 1 - y) : y;
-        unsigned char *dst = dib_bgr + (size_t)dst_y * (size_t)dib_stride;
-        const PIXEL_YC *src = ycp + (size_t)y * (size_t)yc_stride;
-        for (x = 0; x < w; x++)
+        ef->exec_multi_thread_func(yc2rgb_dib24_mt, &ctx, NULL);
+    }
+    else
+    {
+        yc2rgb_dib24_mt(0, 1, &ctx, NULL);
+    }
+    return TRUE;
+}
+
+typedef struct Yc2RgbScaledCtx
+{
+    unsigned char *dib_bgr;
+    int dib_stride;
+    int dst_w;
+    int dst_h;
+    const PIXEL_YC *ycp;
+    int yc_stride;
+    int src_w;
+    int src_h;
+    BOOL bottom_up;
+    const int *sx_lut;
+} Yc2RgbScaledCtx;
+
+static void __cdecl yc2rgb_dib24_scaled_mt(int thread_id, int thread_num, void *param1, void *param2)
+{
+    (void)param2;
+    const Yc2RgbScaledCtx *ctx = (const Yc2RgbScaledCtx *)param1;
+    int y0 = (ctx->dst_h * thread_id) / thread_num;
+    int y1 = (ctx->dst_h * (thread_id + 1)) / thread_num;
+    int y, x;
+    int dw = ctx->dst_w;
+    const int *lut = ctx->sx_lut;
+
+    for (y = y0; y < y1; y++)
+    {
+        int sy = (int)(((long long)y * ctx->src_h) / ctx->dst_h);
+        if (sy >= ctx->src_h) sy = ctx->src_h - 1;
+        int dst_y = ctx->bottom_up ? (ctx->dst_h - 1 - y) : y;
+        unsigned char *dst = ctx->dib_bgr + (size_t)dst_y * (size_t)ctx->dib_stride;
+        const PIXEL_YC *src = ctx->ycp + (size_t)sy * (size_t)ctx->yc_stride;
+        if (lut)
         {
-            yc_to_bgr_bytes(&src[x], &dst[x * 3 + 0], &dst[x * 3 + 1], &dst[x * 3 + 2]);
+            for (x = 0; x + 4 <= dw; x += 4)
+            {
+                yc2rgb_4px_sse2(
+                    &src[lut[x + 0]], &src[lut[x + 1]],
+                    &src[lut[x + 2]], &src[lut[x + 3]],
+                    dst + x * 3);
+            }
+            for (; x < dw; x++)
+            {
+                yc_to_bgr_bytes(&src[lut[x]], &dst[x * 3 + 0], &dst[x * 3 + 1], &dst[x * 3 + 2]);
+            }
         }
+        else
+        {
+            for (x = 0; x < dw; x++)
+            {
+                int sx = (int)(((long long)x * ctx->src_w) / dw);
+                if (sx >= ctx->src_w) sx = ctx->src_w - 1;
+                yc_to_bgr_bytes(&src[sx], &dst[x * 3 + 0], &dst[x * 3 + 1], &dst[x * 3 + 2]);
+            }
+        }
+    }
+}
+
+BOOL yc2rgb_dib24_scaled(unsigned char *dib_bgr, int dib_stride,
+                         int dst_w, int dst_h,
+                         const PIXEL_YC *ycp, int yc_stride,
+                         int src_w, int src_h, BOOL bottom_up)
+{
+    Yc2RgbScaledCtx ctx;
+    EXFUNC *ef;
+    int stack_lut[4096];
+    int *lut = NULL;
+
+    if (!dib_bgr || !ycp || dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0)
+    {
+        return FALSE;
+    }
+    if (dst_w == src_w && dst_h == src_h)
+    {
+        return yc2rgb_dib24(dib_bgr, dib_stride, ycp, yc_stride, src_w, src_h, bottom_up);
+    }
+    if (yc_stride <= 0)
+    {
+        yc_stride = src_w;
+    }
+    if (dib_stride <= 0)
+    {
+        dib_stride = (dst_w * 3 + 3) & ~3;
+    }
+    if (dst_w <= 4096)
+    {
+        int x;
+        for (x = 0; x < dst_w; x++)
+        {
+            int sx = (int)(((long long)x * src_w) / dst_w);
+            if (sx >= src_w) sx = src_w - 1;
+            stack_lut[x] = sx;
+        }
+        lut = stack_lut;
+    }
+
+    ctx.dib_bgr = dib_bgr;
+    ctx.dib_stride = dib_stride;
+    ctx.dst_w = dst_w;
+    ctx.dst_h = dst_h;
+    ctx.ycp = ycp;
+    ctx.yc_stride = yc_stride;
+    ctx.src_w = src_w;
+    ctx.src_h = src_h;
+    ctx.bottom_up = bottom_up;
+    ctx.sx_lut = lut;
+
+    ef = exfunc_get_table();
+    if (dst_h >= 64 && ef && ef->exec_multi_thread_func)
+    {
+        ef->exec_multi_thread_func(yc2rgb_dib24_scaled_mt, &ctx, NULL);
+    }
+    else
+    {
+        yc2rgb_dib24_scaled_mt(0, 1, &ctx, NULL);
     }
     return TRUE;
 }

@@ -24,6 +24,11 @@ extern "C"
                       const PIXEL_YC *ycp, int yc_stride,
                       int w, int h, BOOL bottom_up);
 
+    BOOL yc2rgb_dib24_scaled(unsigned char *dib_bgr, int dib_stride,
+                             int dst_w, int dst_h,
+                             const PIXEL_YC *ycp, int yc_stride,
+                             int src_w, int src_h, BOOL bottom_up);
+
     // 0x0044fc30 & 0x00450090, packed yuy2 <-> yc48 (bt.601 and bt.709)
     BOOL yuy2_to_yc48(PIXEL_YC *ycp, int yc_stride,
                       const unsigned char *src_yuy2, int src_stride,
