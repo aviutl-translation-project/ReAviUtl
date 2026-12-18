@@ -3069,6 +3069,32 @@ static void pw_render_frame_to_dib(EDITP *ep, int frame_num)
     }
 
     saved_f = editp_get_frame(ep);
+    int pre_w = 0, pre_h = 0, pre_mw = 0, pre_mh = 0;
+    BOOL gpu_preview_req = FALSE;
+    BOOL gpu_preview_ready = FALSE;
+    if (!g_pw_nofilter && plugin_manager_can_use_gpu_preview(ep, frame_num))
+    {
+        editp_get_dimensions(ep, &pre_w, &pre_h, &pre_mw, &pre_mh);
+        if (pre_w > 0 && pre_h > 0)
+        {
+            stride = (pre_w * 3 + 3) & ~3;
+            need = (size_t)stride * (size_t)pre_h;
+            if (need > g_pw_dib_cap || !g_pw_dib)
+            {
+                unsigned char *nb = (unsigned char *)realloc(g_pw_dib, need);
+                if (nb)
+                {
+                    g_pw_dib = nb;
+                    g_pw_dib_cap = need;
+                }
+            }
+            if (g_pw_dib && g_pw_dib_cap >= need)
+            {
+                plugin_manager_gpu_set_preview(pre_w, pre_h, stride, g_pw_dib, g_pw_playing);
+                gpu_preview_req = TRUE;
+            }
+        }
+    }
     if (g_pw_nofilter)
     {
         editp_load_frame(ep, frame_num);
@@ -3077,25 +3103,46 @@ static void pw_render_frame_to_dib(EDITP *ep, int frame_num)
     {
         editp_load_frame(ep, frame_num);
     }
+    if (gpu_preview_req)
+    {
+        gpu_preview_ready = plugin_manager_gpu_consume_preview();
+    }
     editp_get_dimensions(ep, &w, &h, &mw, &mh);
+    if (gpu_preview_ready && (w != pre_w || h != pre_h))
+    {
+        gpu_preview_ready = FALSE;
+        if (!plugin_manager_render_video_frame(ep, frame_num))
+        {
+            editp_load_frame(ep, frame_num);
+        }
+        editp_get_dimensions(ep, &w, &h, &mw, &mh);
+    }
     if (w > 0 && h > 0)
     {
-        stride = (w * 3 + 3) & ~3;
-        need = (size_t)stride * (size_t)h;
-        if (need > g_pw_dib_cap || !g_pw_dib)
+        if (gpu_preview_ready)
         {
-            unsigned char *nb = (unsigned char *)realloc(g_pw_dib, need);
-            if (nb)
-            {
-                g_pw_dib = nb;
-                g_pw_dib_cap = need;
-            }
-        }
-        if (g_pw_dib && g_pw_dib_cap >= need)
-        {
-            yc2rgb_dib24(g_pw_dib, stride, editp_get_ycp_edit(ep), mw, w, h, TRUE);
             g_pw_img_w = w;
             g_pw_img_h = h;
+        }
+        else
+        {
+            stride = (w * 3 + 3) & ~3;
+            need = (size_t)stride * (size_t)h;
+            if (need > g_pw_dib_cap || !g_pw_dib)
+            {
+                unsigned char *nb = (unsigned char *)realloc(g_pw_dib, need);
+                if (nb)
+                {
+                    g_pw_dib = nb;
+                    g_pw_dib_cap = need;
+                }
+            }
+            if (g_pw_dib && g_pw_dib_cap >= need)
+            {
+                yc2rgb_dib24(g_pw_dib, stride, editp_get_ycp_edit(ep), mw, w, h, TRUE);
+                g_pw_img_w = w;
+                g_pw_img_h = h;
+            }
         }
     }
     if (saved_f != frame_num)

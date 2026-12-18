@@ -119,6 +119,46 @@ static int g_next_seq_cmd_slot = 21;
 static ConfigCmdEntry g_config_cmds[MAX_CONFIG_CMD_ITEMS];
 static int g_config_cmd_count = 0;
 
+static BOOL is_exedit_main_name(const char *s);
+
+#ifdef __linux__
+typedef BOOL (__cdecl *PfnExEditGpuIsReady)(void);
+typedef void (__cdecl *PfnExEditGpuSetVirtualBlank)(BOOL is_blank);
+typedef void (__cdecl *PfnExEditGpuSetPreviewReq)(int32_t dst_w, int32_t dst_h, int32_t dst_stride_bytes,
+                                                  uint8_t *dst_bgr, BOOL is_playing);
+typedef BOOL (__cdecl *PfnExEditGpuConsumePreview)(void);
+
+static BOOL g_exedit_gpu_resolved = FALSE;
+static PfnExEditGpuIsReady g_pfn_exedit_gpu_is_ready = NULL;
+static PfnExEditGpuSetVirtualBlank g_pfn_exedit_gpu_set_vblank = NULL;
+static PfnExEditGpuSetPreviewReq g_pfn_exedit_gpu_set_preview = NULL;
+static PfnExEditGpuConsumePreview g_pfn_exedit_gpu_consume_preview = NULL;
+
+static void resolve_exedit_gpu_hooks(void)
+{
+    int i;
+    if (g_exedit_gpu_resolved)
+        return;
+    for (i = 0; i < g_plugin_count; i++)
+    {
+        PluginEntry *e = &g_plugins[i];
+        if (!e->is_builtin && e->module && is_exedit_main_name(e->name))
+        {
+            g_pfn_exedit_gpu_is_ready =
+                (PfnExEditGpuIsReady)GetProcAddress(e->module, "exedit_gpu_is_ready");
+            g_pfn_exedit_gpu_set_vblank =
+                (PfnExEditGpuSetVirtualBlank)GetProcAddress(e->module, "exedit_gpu_set_virtual_blank_source");
+            g_pfn_exedit_gpu_set_preview =
+                (PfnExEditGpuSetPreviewReq)GetProcAddress(e->module, "exedit_gpu_set_preview_request");
+            g_pfn_exedit_gpu_consume_preview =
+                (PfnExEditGpuConsumePreview)GetProcAddress(e->module, "exedit_gpu_consume_preview_ready");
+            g_exedit_gpu_resolved = TRUE;
+            return;
+        }
+    }
+}
+#endif
+
 static BOOL is_noop_interlace_filter(const PluginEntry *e, BYTE cur_inter)
 {
     if (!e || !e->is_builtin)
@@ -143,6 +183,20 @@ static BOOL is_noop_size_change_filter(const PluginEntry *e)
             return (i == 0) ? TRUE : FALSE;
     }
     return TRUE;
+}
+
+static BOOL is_non_pixel_observer_filter(const PluginEntry *e)
+{
+    if (!e)
+        return FALSE;
+    if ((e->runtime.flag & FILTER_FLAG_NO_INIT_DATA) &&
+        (e->runtime.flag & FILTER_FLAG_DISP_FILTER))
+        return TRUE;
+    if (!e->is_builtin &&
+        (_stricmp(e->name, "Waveform Preview") == 0 ||
+         lstrcmpA(e->name, "\x94\x67\x8c\x60\x83\x76\x83\x8c\x83\x72\x83\x85\x81\x5b") == 0))
+        return TRUE;
+    return FALSE;
 }
 
 static PluginMenuItem g_menu_items[MAX_PLUGIN_MENU_ITEMS];
@@ -667,13 +721,44 @@ static BOOL render_pipeline_range(EDITP *ep, int frame_num, const FILTER *stop_b
             if (is_noop_size_change_filter(e))
                 continue;
 
+            BOOL use_gpu_vblank = FALSE;
             if (!host_loaded)
             {
-                editp_load_frame(ep, frame_num);
-                host_loaded = TRUE;
+#ifdef __linux__
+                if (!stop_before_fp && !editp_is_saving(ep) &&
+                    !e->is_builtin && is_exedit_main_name(e->name) &&
+                    editp_is_virtual_blank_frame(ep, frame_num))
+                {
+                    resolve_exedit_gpu_hooks();
+                    if (g_pfn_exedit_gpu_is_ready && g_pfn_exedit_gpu_set_vblank &&
+                        g_pfn_exedit_gpu_is_ready())
+                    {
+                        editp_prepare_frame_no_read(ep, frame_num);
+                        host_loaded = TRUE;
+                        use_gpu_vblank = TRUE;
+                    }
+                }
+#endif
+                if (!host_loaded)
+                {
+                    editp_load_frame(ep, frame_num);
+                    host_loaded = TRUE;
+                }
             }
             builtin_filters_set_frame_interlace_override((int)cur_inter);
+#ifdef __linux__
+            if (use_gpu_vblank && g_pfn_exedit_gpu_set_vblank)
+            {
+                g_pfn_exedit_gpu_set_vblank(TRUE);
+            }
+#endif
             apply_single_native_video_entry(e, ep, frame_num);
+#ifdef __linux__
+            if (use_gpu_vblank && g_pfn_exedit_gpu_set_vblank)
+            {
+                g_pfn_exedit_gpu_set_vblank(FALSE);
+            }
+#endif
         }
         else if (plugin_bridge_is_active())
         {
@@ -2070,6 +2155,13 @@ void plugin_manager_shutdown(void)
     {
         builtin_filters_stop_playback();
     }
+#ifdef __linux__
+    g_exedit_gpu_resolved = FALSE;
+    g_pfn_exedit_gpu_is_ready = NULL;
+    g_pfn_exedit_gpu_set_vblank = NULL;
+    g_pfn_exedit_gpu_set_preview = NULL;
+    g_pfn_exedit_gpu_consume_preview = NULL;
+#endif
 
     if (plugin_bridge_is_active())
     {
@@ -4144,6 +4236,98 @@ BOOL plugin_manager_sync_from_bridge(EDITP *ep)
     {
         return plugin_bridge_sync_from_bridge(ep);
     }
+    return FALSE;
+}
+
+BOOL plugin_manager_can_use_gpu_preview(EDITP *ep, int frame_num)
+{
+#ifdef __linux__
+    int order[MAX_PLUGINS + BRIDGE_MAX_FILTERS];
+    int k, cnt;
+    BOOL saw_exedit = FALSE;
+    BYTE cur_inter;
+
+    if (!ep || !editp_is_editing(ep) || editp_is_saving(ep))
+        return FALSE;
+    resolve_exedit_gpu_hooks();
+    if (!g_pfn_exedit_gpu_is_ready || !g_pfn_exedit_gpu_set_preview ||
+        !g_pfn_exedit_gpu_consume_preview || !g_pfn_exedit_gpu_is_ready())
+        return FALSE;
+
+    cur_inter = editp_get_frame_inter(ep, frame_num);
+    cnt = plugin_manager_get_execution_order(FALSE, order, MAX_PLUGINS + BRIDGE_MAX_FILTERS);
+    for (k = 0; k < cnt; k++)
+    {
+        int idx = order[k];
+        if (idx >= 0 && idx < g_plugin_count)
+        {
+            PluginEntry *e = &g_plugins[idx];
+            FILTER *fp = &e->runtime;
+            if (!e->stage1_initialized || e->faulted || !fp->func_proc)
+                continue;
+            if (!(fp->flag & (FILTER_FLAG_ACTIVE | FILTER_FLAG_ALWAYS_ACTIVE)))
+                continue;
+            if (fp->flag & FILTER_FLAG_AUDIO_FILTER)
+                continue;
+            if (is_noop_interlace_filter(e, cur_inter))
+                continue;
+            if (is_noop_size_change_filter(e))
+                continue;
+            if (!e->is_builtin && is_exedit_main_name(e->name))
+            {
+                saw_exedit = TRUE;
+            }
+            else if (saw_exedit && !is_non_pixel_observer_filter(e))
+            {
+                return FALSE;
+            }
+        }
+        else if (plugin_bridge_is_active())
+        {
+            int bidx = idx - g_plugin_count;
+            int fl = plugin_bridge_get_filter_flags(bidx);
+            if ((fl & (FILTER_FLAG_ACTIVE | FILTER_FLAG_ALWAYS_ACTIVE)) &&
+                !(fl & FILTER_FLAG_AUDIO_FILTER) && saw_exedit)
+            {
+                return FALSE;
+            }
+        }
+    }
+    return saw_exedit;
+#else
+    (void)ep;
+    (void)frame_num;
+    return FALSE;
+#endif
+}
+
+void plugin_manager_gpu_set_preview(int dst_w, int dst_h, int dst_stride_bytes,
+                                    unsigned char *dst_bgr, BOOL is_playing)
+{
+#ifdef __linux__
+    resolve_exedit_gpu_hooks();
+    if (g_pfn_exedit_gpu_set_preview)
+    {
+        g_pfn_exedit_gpu_set_preview(dst_w, dst_h, dst_stride_bytes, (uint8_t *)dst_bgr, is_playing);
+    }
+#else
+    (void)dst_w;
+    (void)dst_h;
+    (void)dst_stride_bytes;
+    (void)dst_bgr;
+    (void)is_playing;
+#endif
+}
+
+BOOL plugin_manager_gpu_consume_preview(void)
+{
+#ifdef __linux__
+    resolve_exedit_gpu_hooks();
+    if (g_pfn_exedit_gpu_consume_preview)
+    {
+        return g_pfn_exedit_gpu_consume_preview();
+    }
+#endif
     return FALSE;
 }
 

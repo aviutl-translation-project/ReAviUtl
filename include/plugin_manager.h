@@ -115,6 +115,11 @@ BOOL plugin_manager_sync_from_bridge(EDITP *ep);
 BOOL plugin_manager_render_video_frame(EDITP *ep, int frame_num);
 BOOL plugin_manager_apply_filter(int filter_id, void *editp);
 
+BOOL plugin_manager_can_use_gpu_preview(EDITP *ep, int frame_num);
+void plugin_manager_gpu_set_preview(int dst_w, int dst_h, int dst_stride_bytes,
+                                    unsigned char *dst_bgr, BOOL is_playing);
+BOOL plugin_manager_gpu_consume_preview(void);
+
 void plugin_manager_debug_dump(void);
 
 #endif

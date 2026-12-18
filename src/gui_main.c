@@ -397,6 +397,42 @@ static void refresh_current_frame(HWND hwnd)
     cur_f = editp_get_frame(g_editp);
     nofilter = preview_is_effectively_nofilter(g_editp);
 
+    int pre_w = 0, pre_h = 0, pre_mw = 0, pre_mh = 0;
+    int pre_dib_w = 0, pre_dib_h = 0, pre_stride = 0;
+    BOOL pre_use_scaled = FALSE;
+    BOOL gpu_preview_req = FALSE;
+    BOOL gpu_preview_ready = FALSE;
+
+    if (!nofilter && plugin_manager_can_use_gpu_preview(g_editp, cur_f))
+    {
+        editp_get_dimensions(g_editp, &pre_w, &pre_h, &pre_mw, &pre_mh);
+        if (pre_w > 0 && pre_h > 0 && pre_w == g_last_auto_w && pre_h == g_last_auto_h)
+        {
+            pre_dib_w = pre_w;
+            pre_dib_h = pre_h;
+            if (g_playing && preview_get_play_target_size(hwnd, pre_w, pre_h, &pre_dib_w, &pre_dib_h))
+            {
+                pre_use_scaled = TRUE;
+            }
+            pre_stride = (pre_dib_w * 3 + 3) & ~3;
+            need = (size_t)pre_stride * (size_t)pre_dib_h;
+            if (need > g_preview_bgr_cap || !g_preview_bgr)
+            {
+                unsigned char *nb = (unsigned char *)realloc(g_preview_bgr, need);
+                if (nb)
+                {
+                    g_preview_bgr = nb;
+                    g_preview_bgr_cap = need;
+                }
+            }
+            if (g_preview_bgr && g_preview_bgr_cap >= need)
+            {
+                plugin_manager_gpu_set_preview(pre_dib_w, pre_dib_h, pre_stride, g_preview_bgr, g_playing);
+                gpu_preview_req = TRUE;
+            }
+        }
+    }
+
     if (nofilter)
     {
         editp_load_frame(g_editp, cur_f);
@@ -406,7 +442,21 @@ static void refresh_current_frame(HWND hwnd)
         editp_load_frame(g_editp, cur_f);
     }
 
+    if (gpu_preview_req)
+    {
+        gpu_preview_ready = plugin_manager_gpu_consume_preview();
+    }
+
     editp_get_dimensions(g_editp, &w, &h, &max_w, &max_h);
+    if (gpu_preview_ready && (w != pre_w || h != pre_h))
+    {
+        gpu_preview_ready = FALSE;
+        if (!plugin_manager_render_video_frame(g_editp, cur_f))
+        {
+            editp_load_frame(g_editp, cur_f);
+        }
+        editp_get_dimensions(g_editp, &w, &h, &max_w, &max_h);
+    }
     if (w <= 0 || h <= 0)
     {
         preview_set_frame_ex(g_editp, 0, 0, NULL, NULL, 0);
@@ -425,31 +475,40 @@ static void refresh_current_frame(HWND hwnd)
 
     int dib_w = w, dib_h = h;
     BOOL use_scaled = FALSE;
-    if (g_playing && preview_get_play_target_size(hwnd, w, h, &dib_w, &dib_h))
+    if (gpu_preview_ready)
     {
-        use_scaled = TRUE;
-    }
-
-    stride = (dib_w * 3 + 3) & ~3;
-    need = (size_t)stride * (size_t)dib_h;
-    if (need > g_preview_bgr_cap || !g_preview_bgr)
-    {
-        unsigned char *nb = (unsigned char *)realloc(g_preview_bgr, need);
-        if (!nb)
-            return;
-        g_preview_bgr = nb;
-        g_preview_bgr_cap = need;
-    }
-
-    if (use_scaled)
-    {
-        yc2rgb_dib24_scaled(g_preview_bgr, stride, dib_w, dib_h,
-                            editp_get_ycp_edit(g_editp), max_w, w, h, TRUE);
+        dib_w = pre_dib_w;
+        dib_h = pre_dib_h;
+        use_scaled = pre_use_scaled;
     }
     else
     {
-        yc2rgb_dib24(g_preview_bgr, stride, editp_get_ycp_edit(g_editp),
-                     max_w, w, h, TRUE);
+        if (g_playing && preview_get_play_target_size(hwnd, w, h, &dib_w, &dib_h))
+        {
+            use_scaled = TRUE;
+        }
+
+        stride = (dib_w * 3 + 3) & ~3;
+        need = (size_t)stride * (size_t)dib_h;
+        if (need > g_preview_bgr_cap || !g_preview_bgr)
+        {
+            unsigned char *nb = (unsigned char *)realloc(g_preview_bgr, need);
+            if (!nb)
+                return;
+            g_preview_bgr = nb;
+            g_preview_bgr_cap = need;
+        }
+
+        if (use_scaled)
+        {
+            yc2rgb_dib24_scaled(g_preview_bgr, stride, dib_w, dib_h,
+                                editp_get_ycp_edit(g_editp), max_w, w, h, TRUE);
+        }
+        else
+        {
+            yc2rgb_dib24(g_preview_bgr, stride, editp_get_ycp_edit(g_editp),
+                         max_w, w, h, TRUE);
+        }
     }
     editp_set_display_size(g_editp, w, h);
 
