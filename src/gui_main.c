@@ -3373,7 +3373,7 @@ static void execute_cli_line(HWND hwnd, const char *line, int depth, BOOL *io_qu
         if (!*p)
             break;
 
-        if (*p == '-' || *p == '/')
+        if (*p == '-' || (*p == '/' && p[1] != '\0' && (p[2] == '\0' || p[2] == ' ' || p[2] == '\t')))
         {
             char opt = p[1];
             p += 2;
