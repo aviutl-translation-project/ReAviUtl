@@ -1,10 +1,13 @@
 build/
+build*/
 build32/
 build64/
 .vs/
 .vscode/
 
 *.obj
+*.o
+*.so
 *.lib
 *.exp
 *.pdb
