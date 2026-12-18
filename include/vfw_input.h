@@ -26,5 +26,6 @@ void *vfw_input_get_dib_pixelp(VFWInput *input, int frame_num);
 
 BOOL vfw_input_get_file_info(VFWInput *input, FILE_INFO *fi);
 BOOL vfw_input_is_keyframe(VFWInput *input, int frame_num);
+BOOL vfw_input_is_virtual_blank(const VFWInput *input);
 
 #endif

@@ -7,6 +7,7 @@
 #include "color_plugin.h"
 #include "input_plugin.h"
 #include "plugin_bridge.h"
+#include "exfunc.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3279,6 +3280,58 @@ static BOOL decode_vfw_frame_to_buffers(VFWInput *input, int frame_num,
     return TRUE;
 }
 
+typedef struct Yc48CopyCtx
+{
+    PIXEL_YC *dst;
+    int dst_stride;
+    const PIXEL_YC *src;
+    int w;
+    int h;
+} Yc48CopyCtx;
+
+static void __cdecl yc48_copy_rows_mt(int thread_id, int thread_num, void *param1, void *param2)
+{
+    (void)param2;
+    const Yc48CopyCtx *ctx = (const Yc48CopyCtx *)param1;
+    int y0 = (ctx->h * thread_id) / thread_num;
+    int y1 = (ctx->h * (thread_id + 1)) / thread_num;
+    size_t row_bytes = (size_t)ctx->w * sizeof(PIXEL_YC);
+    for (int y = y0; y < y1; y++)
+    {
+        memcpy(ctx->dst + (size_t)y * (size_t)ctx->dst_stride,
+               ctx->src + (size_t)y * (size_t)ctx->w,
+               row_bytes);
+    }
+}
+
+static void __cdecl yc48_zero_rows_mt(int thread_id, int thread_num, void *param1, void *param2)
+{
+    (void)param2;
+    const Yc48CopyCtx *ctx = (const Yc48CopyCtx *)param1;
+    int y0 = (ctx->h * thread_id) / thread_num;
+    int y1 = (ctx->h * (thread_id + 1)) / thread_num;
+    size_t row_bytes = (size_t)ctx->w * sizeof(PIXEL_YC);
+    for (int y = y0; y < y1; y++)
+    {
+        memset(ctx->dst + (size_t)y * (size_t)ctx->dst_stride, 0, row_bytes);
+    }
+}
+
+BOOL vfw_input_is_virtual_blank(const VFWInput *input)
+{
+    if (!input)
+        return FALSE;
+    if (input->kind == INPUT_KIND_EXEDIT_CANVAS)
+        return TRUE;
+    if (input->kind == INPUT_KIND_AUI_NATIVE && input->filepath[0])
+    {
+        size_t len = strlen(input->filepath);
+        if (len >= 7 && _stricmp(input->filepath + len - 7, ".exedit") == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static BOOL convert_aui_vid_buf_to_yc48(VFWInput *input, PIXEL_YC *ycp, int yc_stride)
 {
     int w = input->width;
@@ -3294,13 +3347,20 @@ static BOOL convert_aui_vid_buf_to_yc48(VFWInput *input, PIXEL_YC *ycp, int yc_s
     // tightly-packed YC48 ('YC48' = 0x38344359): w * 6 bytes per row
     if (input->aui_vid_comp == 0x38344359u)
     {
-        for (y = 0; y < h; y++)
+        if (yc_stride == w)
         {
-            const PIXEL_YC *src_row =
-                (const PIXEL_YC *)(input->aui_vid_buf + (size_t)y * (size_t)w * sizeof(PIXEL_YC));
-            memcpy(ycp + (size_t)y * (size_t)yc_stride,
-                   src_row,
-                   (size_t)w * sizeof(PIXEL_YC));
+            memcpy(ycp, input->aui_vid_buf, (size_t)w * (size_t)h * sizeof(PIXEL_YC));
+            return TRUE;
+        }
+        Yc48CopyCtx ctx = { ycp, yc_stride, (const PIXEL_YC *)input->aui_vid_buf, w, h };
+        EXFUNC *ef = exfunc_get_table();
+        if (h >= 128 && (size_t)w * (size_t)h >= 131072u && ef && ef->exec_multi_thread_func)
+        {
+            ef->exec_multi_thread_func(yc48_copy_rows_mt, &ctx, NULL);
+        }
+        else
+        {
+            yc48_copy_rows_mt(0, 1, &ctx, NULL);
         }
         return TRUE;
     }
@@ -3450,6 +3510,12 @@ static BOOL decode_native_aui_frame(VFWInput *input, int frame_num, PIXEL_YC *yc
     }
     else
     {
+        if (!input->aui_hic && input->aui_vid_comp == 0x38344359u && yc_stride == w)
+        {
+            got = input_plugin_read_video_native(input->aui_inst, frame_num, ycp);
+            input->aui_last_decoded_frame = frame_num;
+            return (got > 0) ? TRUE : FALSE;
+        }
         got = input_plugin_read_video_native(input->aui_inst, frame_num, input->aui_vid_buf);
         if (input->aui_hic)
         {
@@ -3593,6 +3659,22 @@ BOOL vfw_input_read_frame_stride(VFWInput *input, int frame_num, PIXEL_YC *ycp, 
     if (yc_stride <= 0)
     {
         yc_stride = input->width;
+    }
+
+    if (vfw_input_is_virtual_blank(input))
+    {
+        Yc48CopyCtx ctx = { ycp, yc_stride, NULL, input->width, input->height };
+        EXFUNC *ef = exfunc_get_table();
+        if (input->height >= 128 && (size_t)input->width * (size_t)input->height >= 131072u &&
+            ef && ef->exec_multi_thread_func)
+        {
+            ef->exec_multi_thread_func(yc48_zero_rows_mt, &ctx, NULL);
+        }
+        else
+        {
+            yc48_zero_rows_mt(0, 1, &ctx, NULL);
+        }
+        return TRUE;
     }
 
     if (input->kind == INPUT_KIND_ODML_AVI)

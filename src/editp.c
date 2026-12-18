@@ -1300,6 +1300,57 @@ static BOOL read_mapped_video_frame(EDITP *ep, int frame_num, PIXEL_YC *dst,
     return TRUE;
 }
 
+BOOL editp_is_virtual_blank_frame(EDITP *ep, int frame_num)
+{
+    uint32_t vid_id;
+    if (!ep || !ep->is_editing || ep->frame_n <= 0 || g_sys_yuy2_mode)
+    {
+        return FALSE;
+    }
+    if (frame_num < 0)
+        frame_num = 0;
+    if (frame_num >= ep->frame_n)
+        frame_num = ep->frame_n - 1;
+
+    vid_id = (ep->vid_src_id && frame_num < ep->frame_status_cap)
+                 ? ep->vid_src_id[frame_num]
+                 : 0u;
+    if (vid_id >= EDITP_MEM_SRC_BASE)
+    {
+        return FALSE;
+    }
+    if (vid_id < EDITP_MAX_SOURCES && ep->sources[vid_id].in_use && ep->sources[vid_id].input)
+    {
+        return vfw_input_is_virtual_blank(ep->sources[vid_id].input);
+    }
+    return TRUE;
+}
+
+BOOL editp_prepare_frame_no_read(EDITP *ep, int frame_num)
+{
+    if (!ep || !ep->is_editing || ep->frame_n <= 0)
+    {
+        return FALSE;
+    }
+    if (frame_num < 0)
+        frame_num = 0;
+    if (frame_num >= ep->frame_n)
+        frame_num = ep->frame_n - 1;
+
+    ep->frame = frame_num;
+    ep->abi.frame = frame_num;
+    if (ep->org_w > 0 && ep->org_h > 0)
+    {
+        ep->w = ep->org_w;
+        ep->h = ep->org_h;
+        ep->abi.w = ep->w;
+        ep->abi.h = ep->h;
+        ep->abi.vram_cur_w = ep->w;
+        ep->abi.vram_cur_h = ep->h;
+    }
+    return TRUE;
+}
+
 BOOL editp_load_frame(EDITP *ep, int frame_num)
 {
     if (!ep || !ep->is_editing || ep->frame_n <= 0)
