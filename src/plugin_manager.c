@@ -119,6 +119,32 @@ static int g_next_seq_cmd_slot = 21;
 static ConfigCmdEntry g_config_cmds[MAX_CONFIG_CMD_ITEMS];
 static int g_config_cmd_count = 0;
 
+static BOOL is_noop_interlace_filter(const PluginEntry *e, BYTE cur_inter)
+{
+    if (!e || !e->is_builtin)
+        return FALSE;
+    if (!(e->runtime.flag & FILTER_FLAG_INTERLACE_FILTER))
+        return FALSE;
+    return (builtin_filters_get_deinterlace_mode() == 0 && cur_inter <= 1) ? TRUE : FALSE;
+}
+
+static BOOL is_noop_size_change_filter(const PluginEntry *e)
+{
+    int i;
+    if (!e || !e->is_builtin)
+        return FALSE;
+    if (e->src_dll != builtin_filters_get_dll(14))
+        return FALSE;
+    if (!e->runtime.check || e->runtime.check_n <= 0)
+        return TRUE;
+    for (i = 0; i < e->runtime.check_n; i++)
+    {
+        if (e->runtime.check[i])
+            return (i == 0) ? TRUE : FALSE;
+    }
+    return TRUE;
+}
+
 static PluginMenuItem g_menu_items[MAX_PLUGIN_MENU_ITEMS];
 static int g_menu_item_count = 0;
 
@@ -635,6 +661,10 @@ static BOOL render_pipeline_range(EDITP *ep, int frame_num, const FILTER *stop_b
             if (!(fp->flag & (FILTER_FLAG_ACTIVE | FILTER_FLAG_ALWAYS_ACTIVE)))
                 continue;
             if (fp->flag & FILTER_FLAG_AUDIO_FILTER)
+                continue;
+            if (is_noop_interlace_filter(e, cur_inter))
+                continue;
+            if (is_noop_size_change_filter(e))
                 continue;
 
             if (!host_loaded)
