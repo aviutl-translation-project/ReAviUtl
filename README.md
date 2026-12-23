@@ -1,3 +1,5 @@
+<img width="8348" height="2168" alt="github readme thing" src="https://github.com/user-attachments/assets/455407fb-4e24-4171-8398-b11145c66db3" />
+
 # ReAviUtl <!-- omit in toc -->
 
 ReAviUtl is a decompilation of AviUtl (**AviUtl version 1.10 by KENくん**, the japanese ytpmv software).
