@@ -16,8 +16,8 @@ The current progress is around 98% complete.
   - [Plugin development](#plugin-development)
   - [Porting Plugins](#porting-plugins)
 - [Building](#building)
-  - [Requirements](#requirements)
-  - [Instructions](#instructions)
+  - [Windows](#windows)
+  - [Linux (Native)](#linux-native)
 
 
 # Plugins
@@ -40,16 +40,53 @@ TBA
 
 # Building
 
-To build ReAviUtl, please see requirements down below.
+To build ReAviUtl, please see the platform instructions down below.
 
-## Requirements
+## Windows
+
+### Requirements
 
 1. Computer that's running Windows 10 or 11
 2. [Git for Windows](https://git-scm.com/install/windows)
 3. Visual Studio 2019 (or newer) with "Desktop development with C++" and MSVC Build Tools v142 (v14.29)
 
-## Instructions
+### Instructions
 
 1. Open up **reaviutl.sln**
 2. Select the Project you want to compile (**reaviutl**, **reaviutl_bridge32**)
 3. Compile either for Debug if you want **Debug Console** or Release
+
+Or build via CMake:
+
+```powershell
+cmake -B build64 -A x64
+cmake --build build64 --config Release
+```
+
+## Linux (Native)
+
+ReAviUtl can be built natively on x86_64 Linux (no Wine) using `pawin32`.
+
+### Requirements
+
+1. x86_64 Linux with an AVX2-capable CPU
+2. GCC or Clang, CMake 3.16+, Ninja (or Make), and Python 3
+3. Built `pawin32` (GTK3, Vulkan, PulseAudio, and `libpawin32.so`)
+
+### Instructions
+
+```bash
+cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAWIN32_DIR=/path/to/pawin32
+cmake --build build-linux
+```
+
+To bake an `.aul` language pack (such as `EnMod1_5.aul`) into the native Linux resources, pass `-DREAVIUTL_AUL_FILE`:
+
+```bash
+cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DPAWIN32_DIR=/path/to/pawin32 \
+  -DREAVIUTL_AUL_FILE=/path/to/EnMod1_5.aul
+cmake --build build-linux
+```
+
+Copy `libpawin32.so` next to `build-linux/reaviutl64` and place native Linux x86_64 `.auf`/`.aui`/`.auo` plugins in `plugins/`.
