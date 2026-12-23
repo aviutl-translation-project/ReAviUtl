@@ -4610,7 +4610,7 @@ static LRESULT CALLBACK AviUtlWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case 100:
             aviutl_msgbox_w(hwnd,
-                            L"AviUtl64 version 1.10\n\nBy \xff2b\xff25\xff2e\x304f\x3093 ( Kenkun )\nhttps://github.com/aviutl-translation-project/aviutl64",
+                            L"ReAviUtl version 1.10\n\nOriginally by \xff2b\xff25\xff2e\x304f\x3093 ( Kenkun )\n\nDecompiled for the AviUtl Translation Project\nhttps://github.com/aviutl-translation-project/aviutl64",
                             i18n_get_wstr(1033), MB_OK | MB_ICONINFORMATION);
             return 0;
         default:
@@ -4767,8 +4767,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmdline, int show)
 
     if (!cmdline || strstr(cmdline, "--smoke-exit") == NULL)
     {
+#if REAVIUTL_DEBUG_CONSOLE
         debug_console_start_input(hwnd);
         dbg_info("ready (type 'help' for commands)");
+#endif
     }
 
     // 0x00402e70 + 0x00407b50: auto-resume <exe_dir>\aviutl.aup first, then run CLI / .aus (0x0040fa20)

@@ -964,14 +964,14 @@ BEGIN
     BEGIN
         BLOCK "041104b0"
         BEGIN
-            VALUE "Comments",         "https://github.com/aviutl-translation-project/aviutl64"
+            VALUE "Comments",         "https://github.com/aviutl-translation-project/reaviutl"
             VALUE "CompanyName",      "KENくん"
-            VALUE "FileDescription",  "AviUtl64"
+            VALUE "FileDescription",  "ReAviUtl"
             VALUE "FileVersion",      "1.10"
-            VALUE "InternalName",     "aviutl64"
+            VALUE "InternalName",     "reaviutl"
             VALUE "LegalCopyright",   "Copyright (C) 1997-2019 KENくん"
-            VALUE "OriginalFilename", "aviutl64.exe"
-            VALUE "ProductName",      "AviUtl64"
+            VALUE "OriginalFilename", "reaviutl.exe"
+            VALUE "ProductName",      "ReAviUtl"
             VALUE "ProductVersion",   "1.10"
         END
     END

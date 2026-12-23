@@ -5,6 +5,14 @@
 
 #include <windows.h>
 
+#ifndef REAVIUTL_DEBUG_CONSOLE
+#ifdef _DEBUG
+#define REAVIUTL_DEBUG_CONSOLE 1
+#else
+#define REAVIUTL_DEBUG_CONSOLE 0
+#endif
+#endif
+
 #define WM_REAVIUTL_DEBUG_CMD (WM_APP + 0x60)
 
 enum DebugLogLevel

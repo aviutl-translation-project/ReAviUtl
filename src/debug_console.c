@@ -277,73 +277,75 @@ int debug_console_seh_filter(EXCEPTION_POINTERS *ep, const char *plugin_name, co
 
 void debug_console_init(BOOL is_bridge_helper)
 {
-    char env_buf[16] = {0};
-    HWND con_hwnd;
-
     ensure_log_lock();
     if (g_initialized)
         return;
     g_initialized = TRUE;
     g_is_bridge = is_bridge_helper;
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    SetUnhandledExceptionFilter(reaviutl_crash_filter);
 
-    if (!is_bridge_helper &&
-        GetEnvironmentVariableA("REAVIUTL_NO_CONSOLE", env_buf, sizeof(env_buf)) > 0 &&
-        lstrcmpA(env_buf, "1") == 0)
+#if REAVIUTL_DEBUG_CONSOLE
     {
-        SetUnhandledExceptionFilter(reaviutl_crash_filter);
-        return;
-    }
+        char env_buf[16] = {0};
+        HWND con_hwnd;
 
-    con_hwnd = GetConsoleWindow();
-    if (!con_hwnd && !is_bridge_helper)
-    {
-        if (AllocConsole())
+        if (!is_bridge_helper &&
+            GetEnvironmentVariableA("REAVIUTL_NO_CONSOLE", env_buf, sizeof(env_buf)) > 0 &&
+            lstrcmpA(env_buf, "1") == 0)
         {
-            FILE *fp = NULL;
-            freopen_s(&fp, "CONOUT$", "w", stdout);
-            freopen_s(&fp, "CONOUT$", "w", stderr);
-            freopen_s(&fp, "CONIN$", "r", stdin);
-            con_hwnd = GetConsoleWindow();
+            return;
         }
-    }
 
-    // disable CRT stream buffering so plugin/host printf appears immediately
-    setvbuf(stdout, NULL, _IONBF, 0);
-    setvbuf(stderr, NULL, _IONBF, 0);
-
-    enable_vt_on_handle(GetStdHandle(STD_OUTPUT_HANDLE));
-    enable_vt_on_handle(GetStdHandle(STD_ERROR_HANDLE));
-
-    if (!is_bridge_helper && con_hwnd)
-    {
-        DWORD pids[4] = {0};
-        DWORD n_procs = GetConsoleProcessList(pids, 4);
-        g_owns_console = (n_procs <= 1);
-
-        if (g_owns_console)
+        con_hwnd = GetConsoleWindow();
+        if (!con_hwnd && !is_bridge_helper)
         {
-            HMENU sysm;
-            // set cp932 so shift-jis printf / lua print() renders properly
-            SetConsoleOutputCP(932);
-            SetConsoleCP(932);
-
-#if REAVIUTL_X64
-            SetConsoleTitleW(L"AviUtl64 console (x64)");
-#else
-            SetConsoleTitleW(L"AviUtl64 console (x86)");
-#endif
-            // disable console close button so closing it does not kill the process
-            sysm = GetSystemMenu(con_hwnd, FALSE);
-            if (sysm)
+            if (AllocConsole())
             {
-                DeleteMenu(sysm, SC_CLOSE, MF_BYCOMMAND);
+                FILE *fp = NULL;
+                freopen_s(&fp, "CONOUT$", "w", stdout);
+                freopen_s(&fp, "CONOUT$", "w", stderr);
+                freopen_s(&fp, "CONIN$", "r", stdin);
+                con_hwnd = GetConsoleWindow();
             }
         }
-        SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
-    }
 
-    SetUnhandledExceptionFilter(reaviutl_crash_filter);
+        // disable CRT stream buffering so plugin/host printf appears immediately
+        setvbuf(stdout, NULL, _IONBF, 0);
+        setvbuf(stderr, NULL, _IONBF, 0);
+
+        enable_vt_on_handle(GetStdHandle(STD_OUTPUT_HANDLE));
+        enable_vt_on_handle(GetStdHandle(STD_ERROR_HANDLE));
+
+        if (!is_bridge_helper && con_hwnd)
+        {
+            DWORD pids[4] = {0};
+            DWORD n_procs = GetConsoleProcessList(pids, 4);
+            g_owns_console = (n_procs <= 1);
+
+            if (g_owns_console)
+            {
+                HMENU sysm;
+                // set cp932 so shift-jis printf / lua print() renders properly
+                SetConsoleOutputCP(932);
+                SetConsoleCP(932);
+
+#if REAVIUTL_X64
+                SetConsoleTitleW(L"AviUtl64 console (x64)");
+#else
+                SetConsoleTitleW(L"AviUtl64 console (x86)");
+#endif
+                // disable console close button so closing it does not kill the process
+                sysm = GetSystemMenu(con_hwnd, FALSE);
+                if (sysm)
+                {
+                    DeleteMenu(sysm, SC_CLOSE, MF_BYCOMMAND);
+                }
+            }
+            SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+        }
+    }
+#endif
 }
 
 static void enqueue_debug_command(const char *cmd)

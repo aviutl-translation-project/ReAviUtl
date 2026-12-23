@@ -60,9 +60,16 @@ if(MSVC)
 			/D_CRT_SECURE_NO_WARNINGS
 	)
 
+	target_compile_definitions(reaviutl
+		PRIVATE
+			$<$<CONFIG:Debug>:REAVIUTL_DEBUG_CONSOLE=1>
+			$<$<NOT:$<CONFIG:Debug>>:REAVIUTL_DEBUG_CONSOLE=0>
+	)
+
 	target_link_options(reaviutl
 		PRIVATE
-			/SUBSYSTEM:CONSOLE
+			$<$<CONFIG:Debug>:/SUBSYSTEM:CONSOLE>
+			$<$<NOT:$<CONFIG:Debug>>:/SUBSYSTEM:WINDOWS>
 			/ENTRY:WinMainCRTStartup
 			$<$<EQUAL:${CMAKE_SIZEOF_VOID_P},4>:/LARGEADDRESSAWARE>
 	)
