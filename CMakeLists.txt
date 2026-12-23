@@ -54,7 +54,7 @@ if(MSVC)
 	target_compile_options(reaviutl
 		PRIVATE
 			/W3
-			$<$<NOT:$<CONFIG:Debug>>:/O2>
+			/O2
 			/wd4819
 			/wd5105
 			/D_CRT_SECURE_NO_WARNINGS
@@ -108,7 +108,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
 		target_compile_options(reaviutl_bridge32
 			PRIVATE
 				/W3
-				$<$<NOT:$<CONFIG:Debug>>:/O2>
+				/O2
 				/wd4819
 				/wd5105
 				/D_CRT_SECURE_NO_WARNINGS
