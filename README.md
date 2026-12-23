@@ -2,6 +2,8 @@
 
 # ReAviUtl <!-- omit in toc -->
 
+[Need a Japanese version of the README? Click here!](README_JP.md)
+
 ReAviUtl is a decompilation of AviUtl (**AviUtl version 1.10 by KENくん**, the japanese ytpmv software).
 
 The current progress is around 98% complete. 
