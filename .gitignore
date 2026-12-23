@@ -12,3 +12,21 @@ build64/
 *.res
 *.user
 *.log
+
+# Visual Studio
+*.suo
+*.sln.docstates
+*.userosscache
+*.vcxproj.user
+*.tlog
+*.lastbuildstate
+*.idb
+*.iobj
+*.ipdb
+.ipch/
+ipch/
+x86/
+x64/
+Win32/
+Debug/
+Release/

@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>16.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{C6D3F8B2-6E4A-4D0B-AF12-3B7C9D5E8F21}</ProjectGuid>
+    <RootNamespace>reaviutl_bridge32</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v142</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+    <OutDir>$(ProjectDir)build\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v142</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+    <OutDir>$(ProjectDir)build\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;REAVIUTL_X64=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <DisableSpecificWarnings>4819;5105;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <LanguageStandard_C>stdc11</LanguageStandard_C>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;REAVIUTL_X64=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <LargeAddressAware>true</LargeAddressAware>
+      <AdditionalDependencies>user32.lib;gdi32.lib;comdlg32.lib;comctl32.lib;shell32.lib;ole32.lib;version.lib;vfw32.lib;msacm32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;REAVIUTL_X64=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <DisableSpecificWarnings>4819;5105;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <LanguageStandard_C>stdc11</LanguageStandard_C>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;REAVIUTL_X64=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <LargeAddressAware>true</LargeAddressAware>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <AdditionalDependencies>user32.lib;gdi32.lib;comdlg32.lib;comctl32.lib;shell32.lib;ole32.lib;version.lib;vfw32.lib;msacm32.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\bridge32.c" />
+    <ClCompile Include="src\plugin_manager.c" />
+    <ClCompile Include="src\profile_cfg.c" />
+    <ClCompile Include="src\plugin_loader.c" />
+    <ClCompile Include="src\plugin_bridge_client.c" />
+    <ClCompile Include="src\builtin_filters.c" />
+    <ClCompile Include="src\color_plugin.c" />
+    <ClCompile Include="src\input_plugin.c" />
+    <ClCompile Include="src\video_export.c" />
+    <ClCompile Include="src\avi_tools.c" />
+    <ClCompile Include="src\aup_project.c" />
+    <ClCompile Include="src\debug_console.c" />
+    <ClCompile Include="src\exfunc.c" />
+    <ClCompile Include="src\editp.c" />
+    <ClCompile Include="src\yc48_convert.c" />
+    <ClCompile Include="src\vfw_input.c" />
+    <ClCompile Include="src\winsnap.c" />
+    <ClCompile Include="src\i18n.c" />
+    <ClCompile Include="src\darken_theme.c" />
+    <ClCompile Include="src\aviutl_dlg.c" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="include\aup_project.h" />
+    <ClInclude Include="include\aviutl.h" />
+    <ClInclude Include="include\aviutl_dlg.h" />
+    <ClInclude Include="include\avi_tools.h" />
+    <ClInclude Include="include\builtin_filters.h" />
+    <ClInclude Include="include\color.h" />
+    <ClInclude Include="include\color_plugin.h" />
+    <ClInclude Include="include\darken_theme.h" />
+    <ClInclude Include="include\debug_console.h" />
+    <ClInclude Include="include\editp.h" />
+    <ClInclude Include="include\exfunc.h" />
+    <ClInclude Include="include\filter.h" />
+    <ClInclude Include="include\i18n.h" />
+    <ClInclude Include="include\input.h" />
+    <ClInclude Include="include\input_plugin.h" />
+    <ClInclude Include="include\keycfg.h" />
+    <ClInclude Include="include\output.h" />
+    <ClInclude Include="include\plugin_bridge.h" />
+    <ClInclude Include="include\plugin_cache.h" />
+    <ClInclude Include="include\plugin_loader.h" />
+    <ClInclude Include="include\plugin_manager.h" />
+    <ClInclude Include="include\preview.h" />
+    <ClInclude Include="include\profile_cfg.h" />
+    <ClInclude Include="include\vfw_input.h" />
+    <ClInclude Include="include\video_export.h" />
+    <ClInclude Include="include\winsnap.h" />
+    <ClInclude Include="include\yc48_convert.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="src\aviutl_resources.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="resources\aviutl.manifest" />
+    <None Include="resources\ICON.ico" />
+    <None Include="resources\ICON_BACK.ico" />
+    <None Include="resources\ICON_BACK2.ico" />
+    <None Include="resources\ICON_DEL.ico" />
+    <None Include="resources\ICON_DEL2.ico" />
+    <None Include="resources\ICON_DRAG.ico" />
+    <None Include="resources\ICON_FORWARD.ico" />
+    <None Include="resources\ICON_FORWARD2.ico" />
+    <None Include="resources\ICON_IN.ico" />
+    <None Include="resources\ICON_I_AUTO.ico" />
+    <None Include="resources\ICON_I_EVEN.ico" />
+    <None Include="resources\ICON_I_MIX.ico" />
+    <None Include="resources\ICON_I_NORM.ico" />
+    <None Include="resources\ICON_I_ODD.ico" />
+    <None Include="resources\ICON_I_REV.ico" />
+    <None Include="resources\ICON_LEFT.ico" />
+    <None Include="resources\ICON_MARK.ico" />
+    <None Include="resources\ICON_OUT.ico" />
+    <None Include="resources\ICON_PAUSE.ico" />
+    <None Include="resources\ICON_PLAY.ico" />
+    <None Include="resources\ICON_RIGHT.ico" />
+    <None Include="resources\ICON_STOP.ico" />
+    <None Include="resources\ICON_VOL.ico" />
+    <None Include="resources\ICON_Z_1.ico" />
+    <None Include="resources\ICON_Z_2.ico" />
+    <None Include="resources\ICON_Z_3.ico" />
+    <None Include="resources\ICON_Z_4.ico" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>
