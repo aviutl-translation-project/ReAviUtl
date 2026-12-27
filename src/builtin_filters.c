@@ -410,6 +410,18 @@ static BOOL resize_yc48_lanczos3(FILTER *fp, const PIXEL_YC *src, int src_stride
     return TRUE;
 }
 
+// scalar equivalents of the 16-bit fixed-point ops aviutl's filters are written in
+
+static __inline int mulhi_s16(int a, int b) // pmulhw
+{
+    return (a * b) >> 16;
+}
+
+static __inline int gain_s16(int v, int gain) // saturating v * 4, then pmulhw (0x4000 = 1.0)
+{
+    return mulhi_s16(clamp_s16(v * 4), gain);
+}
+
 // [3] spatial noise reduction (ノイズ除去フィルタ, 0x0043af80 / 0x00435350)
 
 typedef struct SpatialNrCtx
@@ -420,17 +432,18 @@ typedef struct SpatialNrCtx
     int w, h;
     int range;
     int thresh_yc;
-    int weight_q8;
+    int weight_q16;
 } SpatialNrCtx;
 
 static int tent_contrib(int diff, int thresh)
 {
-    int ad = (diff < 0) ? -diff : diff;
+    int sign = diff >> 31;
+    int ad = diff ^ sign;
     int ex = (ad > thresh) ? (ad - thresh) : 0;
     int mag = ad - 2 * ex;
-    if (mag <= 0)
-        return 0;
-    return (diff < 0) ? -mag : mag;
+    if (mag < 0)
+        mag = 0;
+    return mag ^ sign;
 }
 
 static void __cdecl spatial_nr_mt(int tid, int tnum, void *p1, void *p2)
@@ -469,9 +482,9 @@ static void __cdecl spatial_nr_mt(int tid, int tnum, void *p1, void *p2)
                     scr += tent_contrib((int)np->cr - (int)cp->cr, c->thresh_yc);
                 }
             }
-            drow[x].y = clamp_s16((int)cp->y + ((sy * c->weight_q8) >> 8));
-            drow[x].cb = clamp_s16((int)cp->cb + ((scb * c->weight_q8) >> 8));
-            drow[x].cr = clamp_s16((int)cp->cr + ((scr * c->weight_q8) >> 8));
+            drow[x].y = clamp_s16((int)cp->y + mulhi_s16(clamp_s16(sy), c->weight_q16));
+            drow[x].cb = clamp_s16((int)cp->cb + mulhi_s16(clamp_s16(scb), c->weight_q16));
+            drow[x].cr = clamp_s16((int)cp->cr + mulhi_s16(clamp_s16(scr), c->weight_q16));
         }
     }
 }
@@ -498,7 +511,7 @@ static BOOL __cdecl proc_spatial_nr(FILTER *fp, FILTER_PROC_INFO *fpip)
     ctx.h = fpip->h;
     ctx.range = range;
     ctx.thresh_yc = thresh * 4;
-    ctx.weight_q8 = (strength << 8) / k_div[range];
+    ctx.weight_q16 = (strength << 8) / k_div[range];
 
     if (fp->exfunc && fp->exfunc->exec_multi_thread_func)
         fp->exfunc->exec_multi_thread_func(spatial_nr_mt, &ctx, NULL);
@@ -525,20 +538,22 @@ typedef struct TemporalNrCtx
     PIXEL_YC *dst;
     int edit_stride;
     int w, h;
-    int thresh8;
-    int weight_q8;
+    int thresh_yc;
+    int weight_q16;
 } TemporalNrCtx;
 
-static int temporal_tent(int diff0, int diff4, int thresh8)
+// diff0: pixel difference, diff4: difference of the 4-neighbor sums, both limited by the same threshold
+static int temporal_tent(int diff0, int diff4, int thresh)
 {
-    int a0 = abs(diff0);
-    int a4 = abs(diff4);
-    int e0 = (a0 * 2 > thresh8) ? (a0 * 2 - thresh8) : 0;
-    int e4 = (a4 > thresh8 * 2) ? ((a4 - thresh8 * 2) >> 1) : 0;
-    int mag = a0 - e0 - e4;
-    if (mag <= 0)
-        return 0;
-    return (diff0 < 0) ? -mag : mag;
+    int sign = diff0 >> 31;
+    int a0 = diff0 ^ sign;
+    int a4 = diff4 ^ (diff4 >> 31);
+    int e0 = (a0 > thresh) ? (a0 - thresh) : 0;
+    int e4 = (a4 > thresh) ? (a4 - thresh) : 0;
+    int mag = a0 - 2 * (e0 + e4);
+    if (mag < 0)
+        mag = 0;
+    return mag ^ sign;
 }
 
 static void __cdecl temporal_nr_mt(int tid, int tnum, void *p1, void *p2)
@@ -595,14 +610,14 @@ static void __cdecl temporal_nr_mt(int tid, int tnum, void *p1, void *p2)
                         (int)fb[(size_t)y * (size_t)st + (size_t)xm].cr +
                         (int)fb[(size_t)y * (size_t)st + (size_t)xp].cr;
 
-                acc_y += temporal_tent((int)pk->y - (int)p0->y, sk_y - s0_y, c->thresh8);
-                acc_cb += temporal_tent((int)pk->cb - (int)p0->cb, sk_cb - s0_cb, c->thresh8);
-                acc_cr += temporal_tent((int)pk->cr - (int)p0->cr, sk_cr - s0_cr, c->thresh8);
+                acc_y += temporal_tent((int)pk->y - (int)p0->y, sk_y - s0_y, c->thresh_yc);
+                acc_cb += temporal_tent((int)pk->cb - (int)p0->cb, sk_cb - s0_cb, c->thresh_yc);
+                acc_cr += temporal_tent((int)pk->cr - (int)p0->cr, sk_cr - s0_cr, c->thresh_yc);
             }
 
-            drow[x].y = clamp_s16((int)p0->y + ((acc_y * c->weight_q8) >> 8));
-            drow[x].cb = clamp_s16((int)p0->cb + ((acc_cb * c->weight_q8) >> 8));
-            drow[x].cr = clamp_s16((int)p0->cr + ((acc_cr * c->weight_q8) >> 8));
+            drow[x].y = clamp_s16((int)p0->y + mulhi_s16(clamp_s16(acc_y), c->weight_q16));
+            drow[x].cb = clamp_s16((int)p0->cb + mulhi_s16(clamp_s16(acc_cb), c->weight_q16));
+            drow[x].cr = clamp_s16((int)p0->cr + mulhi_s16(clamp_s16(acc_cr), c->weight_q16));
         }
     }
 }
@@ -646,8 +661,8 @@ static BOOL __cdecl proc_temporal_nr(FILTER *fp, FILTER_PROC_INFO *fpip)
     ctx.edit_stride = fpip->max_w;
     ctx.w = fpip->w;
     ctx.h = fpip->h;
-    ctx.thresh8 = thresh * 8;
-    ctx.weight_q8 = (strength << 8) / (2 * range + 1);
+    ctx.thresh_yc = thresh * 8;
+    ctx.weight_q16 = (strength << 8) / (2 * range + 1);
 
     if (fp->exfunc->exec_multi_thread_func)
         fp->exfunc->exec_multi_thread_func(temporal_nr_mt, &ctx, NULL);
@@ -669,31 +684,77 @@ typedef struct BlurSharpCtx
     int stride;
     int w, h;
     int range;
-    int strength;
+    int weight;
     int low_yc;
-    int span_yc;
+    int high_yc;
     BOOL is_sharpen;
 } BlurSharpCtx;
 
-static int band_clamp_delta(int diff, int low_yc, int span_yc)
+// neighbors are averaged in raster order: groups of group_n are summed and shifted,
+// then the group sums are added and scaled by scale_q16 (0 = already normalized)
+typedef struct BlurKernel
 {
-    int ad = (diff < 0) ? -diff : diff;
-    int mag = ad - low_yc;
-    if (mag <= 0)
-        return 0;
-    if (mag > span_yc)
-        mag = span_yc;
-    return (diff < 0) ? -mag : mag;
+    int n;
+    int group_n;
+    int shift;
+    int scale_q16;
+} BlurKernel;
+
+static const BlurKernel k_blur_kernels[4] = {
+    {4, 4, 2, 0},
+    {8, 4, 3, 0},
+    {20, 5, 2, 0x3333},
+    {36, 6, 3, 0x38e3}};
+
+static int band_clamp_delta(int diff, int low_yc, int high_yc)
+{
+    int sign = diff >> 31;
+    int mag = diff ^ sign;
+    if (mag > high_yc)
+        mag = high_yc;
+    mag = (mag > low_yc) ? (mag - low_yc) : 0;
+    return mag ^ sign;
+}
+
+static int blur_sharp_channel(const BlurSharpCtx *c, int cur, int sum)
+{
+    int scale = k_blur_kernels[c->range].scale_q16;
+    int avg = clamp_s16(sum);
+    int delta;
+    if (scale)
+        avg = mulhi_s16(avg, scale);
+    delta = band_clamp_delta(clamp_s16(avg - cur), c->low_yc, c->high_yc);
+    delta = mulhi_s16((short)(delta * 4), c->weight);
+    return clamp_s16(c->is_sharpen ? (cur - delta) : (cur + delta));
 }
 
 static void __cdecl blur_sharp_mt(int tid, int tnum, void *p1, void *p2)
 {
-    static const int k_neighbors[4] = {4, 8, 20, 36};
     BlurSharpCtx *c = (BlurSharpCtx *)p1;
-    int y, x, dy, dx;
-    int r = c->range;
-    int n_cnt = k_neighbors[r];
+    const BlurKernel *kn = &k_blur_kernels[c->range];
+    int ofs_x[36], ofs_y[36];
+    int y, x, dy, dx, i, n = 0;
+    int r = (c->range > 0) ? c->range : 1;
     (void)p2;
+
+    for (dy = -r; dy <= r; dy++)
+    {
+        for (dx = -r; dx <= r; dx++)
+        {
+            int dist = abs(dx) + abs(dy);
+            if (dist == 0)
+                continue;
+            if (c->range == 0 && dist > 1)
+                continue;
+            if (r == 2 && dist > 3)
+                continue;
+            if (r == 3 && dist > 4)
+                continue;
+            ofs_x[n] = dx;
+            ofs_y[n] = dy;
+            n++;
+        }
+    }
 
     for (y = tid; y < c->h; y += tnum)
     {
@@ -702,69 +763,28 @@ static void __cdecl blur_sharp_mt(int tid, int tnum, void *p1, void *p2)
         {
             const PIXEL_YC *cp = &c->src[(size_t)y * (size_t)c->stride + (size_t)x];
             int sy = 0, scb = 0, scr = 0;
-            int dy_avg, dcb_avg, dcr_avg;
 
-            if (r == 0)
+            for (i = 0; i < kn->n;)
             {
-                int xm = (x > 0) ? (x - 1) : 0;
-                int xp = (x + 1 < c->w) ? (x + 1) : (c->w - 1);
-                int ym = (y > 0) ? (y - 1) : 0;
-                int yp = (y + 1 < c->h) ? (y + 1) : (c->h - 1);
-                sy = (int)c->src[(size_t)ym * (size_t)c->stride + (size_t)x].y +
-                     (int)c->src[(size_t)yp * (size_t)c->stride + (size_t)x].y +
-                     (int)c->src[(size_t)y * (size_t)c->stride + (size_t)xm].y +
-                     (int)c->src[(size_t)y * (size_t)c->stride + (size_t)xp].y;
-                scb = (int)c->src[(size_t)ym * (size_t)c->stride + (size_t)x].cb +
-                      (int)c->src[(size_t)yp * (size_t)c->stride + (size_t)x].cb +
-                      (int)c->src[(size_t)y * (size_t)c->stride + (size_t)xm].cb +
-                      (int)c->src[(size_t)y * (size_t)c->stride + (size_t)xp].cb;
-                scr = (int)c->src[(size_t)ym * (size_t)c->stride + (size_t)x].cr +
-                      (int)c->src[(size_t)yp * (size_t)c->stride + (size_t)x].cr +
-                      (int)c->src[(size_t)y * (size_t)c->stride + (size_t)xm].cr +
-                      (int)c->src[(size_t)y * (size_t)c->stride + (size_t)xp].cr;
-            }
-            else
-            {
-                for (dy = -r; dy <= r; dy++)
+                int gy = 0, gcb = 0, gcr = 0;
+                int end = i + kn->group_n;
+                for (; i < end; i++)
                 {
-                    int ny = clamp_i32(y + dy, 0, c->h - 1);
-                    const PIXEL_YC *nrow = c->src + (size_t)ny * (size_t)c->stride;
-                    for (dx = -r; dx <= r; dx++)
-                    {
-                        int nx;
-                        const PIXEL_YC *np;
-                        if (dx == 0 && dy == 0)
-                            continue;
-                        if (r == 2 && abs(dx) == 2 && abs(dy) == 2)
-                            continue;
-                        if (r == 3 && abs(dx) + abs(dy) > 4)
-                            continue;
-                        nx = clamp_i32(x + dx, 0, c->w - 1);
-                        np = &nrow[nx];
-                        sy += (int)np->y;
-                        scb += (int)np->cb;
-                        scr += (int)np->cr;
-                    }
+                    int nx = clamp_i32(x + ofs_x[i], 0, c->w - 1);
+                    int ny = clamp_i32(y + ofs_y[i], 0, c->h - 1);
+                    const PIXEL_YC *np = &c->src[(size_t)ny * (size_t)c->stride + (size_t)nx];
+                    gy += (int)np->y;
+                    gcb += (int)np->cb;
+                    gcr += (int)np->cr;
                 }
+                sy += (int)clamp_s16(gy) >> kn->shift;
+                scb += (int)clamp_s16(gcb) >> kn->shift;
+                scr += (int)clamp_s16(gcr) >> kn->shift;
             }
 
-            dy_avg = band_clamp_delta((sy / n_cnt) - (int)cp->y, c->low_yc, c->span_yc);
-            dcb_avg = band_clamp_delta((scb / n_cnt) - (int)cp->cb, c->low_yc, c->span_yc);
-            dcr_avg = band_clamp_delta((scr / n_cnt) - (int)cp->cr, c->low_yc, c->span_yc);
-
-            if (c->is_sharpen)
-            {
-                drow[x].y = clamp_s16((int)cp->y - ((dy_avg * c->strength) >> 7));
-                drow[x].cb = clamp_s16((int)cp->cb - ((dcb_avg * c->strength) >> 7));
-                drow[x].cr = clamp_s16((int)cp->cr - ((dcr_avg * c->strength) >> 7));
-            }
-            else
-            {
-                int bscale = (c->strength * n_cnt * 256) / ((n_cnt + 1) * 256);
-                drow[x].y = clamp_s16((int)cp->y + ((dy_avg * bscale) >> 8));
-                drow[x].cb = clamp_s16((int)cp->cb + ((dcb_avg * bscale) >> 8));
-                drow[x].cr = clamp_s16((int)cp->cr + ((dcr_avg * bscale) >> 8));
-            }
+            drow[x].y = (short)blur_sharp_channel(c, cp->y, sy);
+            drow[x].cb = (short)blur_sharp_channel(c, cp->cb, scb);
+            drow[x].cr = (short)blur_sharp_channel(c, cp->cr, scr);
         }
     }
 }
@@ -790,9 +810,10 @@ static BOOL run_blur_or_sharpen(FILTER *fp, FILTER_PROC_INFO *fpip, BOOL is_shar
     ctx.w = fpip->w;
     ctx.h = fpip->h;
     ctx.range = range;
-    ctx.strength = strength;
+    // n / (n + 1) turns the neighbor average into a box average that includes the center
+    ctx.weight = (strength * k_blur_kernels[range].n * 64) / (k_blur_kernels[range].n + 1);
     ctx.low_yc = lower * 4;
-    ctx.span_yc = (upper - lower) * 4;
+    ctx.high_yc = upper * 4;
     ctx.is_sharpen = is_sharpen;
 
     if (fp->exfunc && fp->exfunc->exec_multi_thread_func)
@@ -1001,7 +1022,8 @@ static BOOL __cdecl proc_clip_resize(FILTER *fp, FILTER_PROC_INFO *fpip)
 {
     ClipResizeExData *ex;
     int top, bottom, left, right, cw, ch, y;
-    int dst_w, dst_h;
+    int dst_w, dst_h, limit_w, limit_h;
+    BOOL resize;
     const PIXEL_YC *crop_src;
     PIXEL_YC *tmp;
 
@@ -1009,42 +1031,38 @@ static BOOL __cdecl proc_clip_resize(FILTER *fp, FILTER_PROC_INFO *fpip)
         return FALSE;
 
     ex = (ClipResizeExData *)fp->ex_data_ptr;
-    top = clamp_i32(fp->track[0], 0, fpip->h - 4);
-    bottom = clamp_i32(fp->track[1], 0, fpip->h - 4 - top);
-    left = clamp_i32(fp->track[2], 0, fpip->w - 4);
-    right = clamp_i32(fp->track[3], 0, fpip->w - 4 - left);
+    resize = (ex && ex->w > 0 && ex->h > 0);
+    dst_w = resize ? min(max(ex->w, 32), fpip->max_w) : fpip->w;
+    dst_h = resize ? min(max(ex->h, 32), fpip->max_h) : fpip->h;
 
-    cw = (fpip->w - left - right) & ~1;
-    ch = (fpip->h - top - bottom) & ~1;
-    if (cw < 4)
-        cw = 4;
-    if (ch < 4)
-        ch = 4;
+    // always leave at least 32 pixels of the source
+    limit_w = max(fpip->w - 32, 0);
+    limit_h = max(fpip->h - 32, 0);
+    top = clamp_i32(fp->track[0], 0, limit_h);
+    bottom = clamp_i32(fp->track[1], 0, limit_h - top);
+    left = clamp_i32(fp->track[2], 0, limit_w);
+    right = clamp_i32(fp->track[3], 0, limit_w - left);
+    cw = fpip->w - left - right;
+    ch = fpip->h - top - bottom;
 
-    crop_src = fpip->ycp_edit + (size_t)top * (size_t)fpip->max_w + (size_t)left;
-    dst_w = (ex && ex->w >= 16) ? (ex->w & ~1) : cw;
-    dst_h = (ex && ex->h >= 16) ? (ex->h & ~1) : ch;
-    if (dst_w > fpip->max_w)
-        dst_w = fpip->max_w & ~1;
-    if (dst_h > fpip->max_h)
-        dst_h = fpip->max_h & ~1;
-
-    if (ex && ex->keep_aspect && ex->w >= 16 && ex->h >= 16)
+    if (ex && ex->keep_aspect)
     {
-        // preserve cropped aspect ratio inside target dimensions
-        if ((long long)cw * dst_h > (long long)ch * dst_w)
-        {
-            dst_h = (int)(((long long)dst_w * ch + cw / 2) / cw) & ~1;
-            if (dst_h < 4)
-                dst_h = 4;
-        }
-        else
-        {
-            dst_w = (int)(((long long)dst_h * cw + ch / 2) / ch) & ~1;
-            if (dst_w < 4)
-                dst_w = 4;
-        }
+        // crop the source to the output aspect ratio, the output size itself is kept
+        cw = min(cw, (int)(((long long)ch * dst_w + dst_h / 2) / dst_h));
+        ch = min(ch, (int)(((long long)cw * dst_h + dst_w / 2) / dst_w));
+        cw = max(cw, 1);
+        ch = max(ch, 1);
+        if (left + cw > fpip->w)
+            left = fpip->w - cw;
+        if (top + ch > fpip->h)
+            top = fpip->h - ch;
     }
+    if (!resize)
+    {
+        dst_w = cw;
+        dst_h = ch;
+    }
+    crop_src = fpip->ycp_edit + (size_t)top * (size_t)fpip->max_w + (size_t)left;
 
     if (top == 0 && bottom == 0 && left == 0 && right == 0 && dst_w == fpip->w && dst_h == fpip->h)
         return TRUE;
@@ -1077,95 +1095,116 @@ static BOOL __cdecl proc_clip_resize(FILTER *fp, FILTER_PROC_INFO *fpip)
 
 // [8] edge fill (縁塗りつぶし, 0x0040f170)
 
+// positive values blank the edge, negative values add a border and enlarge the frame
 static BOOL __cdecl proc_edge_fill(FILTER *fp, FILTER_PROC_INFO *fpip)
 {
     int t, b, l, r, w, h, st, y, x;
-    BOOL center_mode, edge_color;
-    int src_x0, src_y0, inner_w, inner_h, dst_x0, dst_y0;
-    PIXEL_YC *tmp;
+    int src_x0, src_y0, inner_w, inner_h;
+    PIXEL_YC *img;
 
     if (!fp || !fpip || !fp->track || !fp->check || fpip->w <= 0 || fpip->h <= 0)
         return FALSE;
 
-    t = fp->track[0];
-    b = fp->track[1];
-    l = fp->track[2];
-    r = fp->track[3];
-    if (t == 0 && b == 0 && l == 0 && r == 0)
-        return TRUE;
-
     w = fpip->w;
     h = fpip->h;
     st = fpip->max_w;
-    center_mode = (fp->check[0] != 0);
-    edge_color = (fp->check[1] != 0);
+    t = min(fp->track[0], h);
+    b = min(fp->track[1], h);
+    l = min(fp->track[2], w);
+    r = min(fp->track[3], w);
+    if (t == 0 && b == 0 && l == 0 && r == 0)
+        return TRUE;
 
-    src_x0 = clamp_i32(l > 0 ? l : 0, 0, w);
-    src_y0 = clamp_i32(t > 0 ? t : 0, 0, h);
-    inner_w = clamp_i32(w - (l > 0 ? l : 0) - (r > 0 ? r : 0), 0, w);
-    inner_h = clamp_i32(h - (t > 0 ? t : 0) - (b > 0 ? b : 0), 0, h);
+    if (l + r > w)
+        r = w - l;
+    if (t + b > h)
+        b = h - t;
 
-    if (center_mode)
+    // keep the enlarged frame within the maximum size
+    l = max(l, w - fpip->max_w);
+    t = max(t, h - fpip->max_h);
+    r = max(r, w - fpip->max_w);
+    b = max(b, h - fpip->max_h);
+    r = max(r, w - fpip->max_w - l);
+    b = max(b, h - fpip->max_h - t);
+
+    src_x0 = max(l, 0);
+    src_y0 = max(t, 0);
+    inner_w = w - src_x0 - max(r, 0);
+    inner_h = h - src_y0 - max(b, 0);
+    l = abs(l);
+    t = abs(t);
+    r = abs(r);
+    b = abs(b);
+
+    if (fp->check[0]) // place the image at the center
     {
-        dst_x0 = (w - inner_w) / 2;
-        dst_y0 = (h - inner_h) / 2;
-    }
-    else
-    {
-        dst_x0 = (l > 0) ? l : (-l);
-        dst_y0 = (t > 0) ? t : (-t);
-        dst_x0 = clamp_i32(dst_x0, 0, w);
-        dst_y0 = clamp_i32(dst_y0, 0, h);
-        if (dst_x0 + inner_w > w)
-            inner_w = w - dst_x0;
-        if (dst_y0 + inner_h > h)
-            inner_h = h - dst_y0;
+        r += l;
+        b += t;
+        l = r / 2;
+        t = b / 2;
+        r -= l;
+        b -= t;
     }
 
-    for (y = 0; y < h; y++)
-    {
-        memset(fpip->ycp_temp + (size_t)y * (size_t)st, 0, (size_t)w * sizeof(PIXEL_YC));
-    }
-
-    if (inner_w > 0 && inner_h > 0)
+    if ((l != src_x0 || t != src_y0) && inner_w > 0 && inner_h > 0)
     {
         for (y = 0; y < inner_h; y++)
         {
-            memcpy(fpip->ycp_temp + (size_t)(dst_y0 + y) * (size_t)st + (size_t)dst_x0,
+            memcpy(fpip->ycp_temp + (size_t)(t + y) * (size_t)st + (size_t)l,
                    fpip->ycp_edit + (size_t)(src_y0 + y) * (size_t)st + (size_t)src_x0,
                    (size_t)inner_w * sizeof(PIXEL_YC));
         }
+        img = fpip->ycp_edit;
+        fpip->ycp_edit = fpip->ycp_temp;
+        fpip->ycp_temp = img;
+    }
+    img = fpip->ycp_edit;
+    w = l + inner_w + r;
+    h = t + inner_h + b;
+    fpip->w = w;
+    fpip->h = h;
 
-        if (edge_color)
+    if (fp->check[1]) // fill with the color of the image edge
+    {
+        int col_l = min(l, w - 1);
+        int row_t = min(t, h - 1);
+        int col_r = max(w - r - 1, 0);
+        int row_b = max(h - b - 1, 0);
+
+        for (y = 0; y < h; y++)
         {
-            for (y = dst_y0; y < dst_y0 + inner_h; y++)
-            {
-                PIXEL_YC *row = fpip->ycp_temp + (size_t)y * (size_t)st;
-                PIXEL_YC lp = row[dst_x0];
-                PIXEL_YC rp = row[dst_x0 + inner_w - 1];
-                for (x = 0; x < dst_x0; x++)
-                    row[x] = lp;
-                for (x = dst_x0 + inner_w; x < w; x++)
-                    row[x] = rp;
-            }
-            for (y = 0; y < dst_y0; y++)
-            {
-                memcpy(fpip->ycp_temp + (size_t)y * (size_t)st,
-                       fpip->ycp_temp + (size_t)dst_y0 * (size_t)st,
-                       (size_t)w * sizeof(PIXEL_YC));
-            }
-            for (y = dst_y0 + inner_h; y < h; y++)
-            {
-                memcpy(fpip->ycp_temp + (size_t)y * (size_t)st,
-                       fpip->ycp_temp + (size_t)(dst_y0 + inner_h - 1) * (size_t)st,
-                       (size_t)w * sizeof(PIXEL_YC));
-            }
+            PIXEL_YC *row = img + (size_t)y * (size_t)st;
+            for (x = 0; x < l; x++)
+                row[x] = row[col_l];
+            for (x = w - r; x < w; x++)
+                row[x] = row[col_r];
+        }
+        for (y = 0; y < t; y++)
+        {
+            memmove(img + (size_t)y * (size_t)st, img + (size_t)row_t * (size_t)st,
+                    (size_t)w * sizeof(PIXEL_YC));
+        }
+        for (y = h - b; y < h; y++)
+        {
+            memmove(img + (size_t)y * (size_t)st, img + (size_t)row_b * (size_t)st,
+                    (size_t)w * sizeof(PIXEL_YC));
         }
     }
-
-    tmp = fpip->ycp_edit;
-    fpip->ycp_edit = fpip->ycp_temp;
-    fpip->ycp_temp = tmp;
+    else
+    {
+        for (y = 0; y < h; y++)
+        {
+            PIXEL_YC *row = img + (size_t)y * (size_t)st;
+            if (y < t || y >= h - b)
+            {
+                memset(row, 0, (size_t)w * sizeof(PIXEL_YC));
+                continue;
+            }
+            memset(row, 0, (size_t)l * sizeof(PIXEL_YC));
+            memset(row + (w - r), 0, (size_t)r * sizeof(PIXEL_YC));
+        }
+    }
     return TRUE;
 }
 
@@ -1176,12 +1215,18 @@ typedef struct ColorCorrCtx
     PIXEL_YC *ycp;
     int stride;
     int w, h;
-    int y_lut[4097];
     int y_off;
-    int y_gain_q14;
-    BOOL use_y_lut;
-    int c00_q14, c01_q14, c10_q14, c11_q14;
+    int y_gain, cb_gain, cr_gain; // 0x4000 = 1.0
+    int gamma;
 } ColorCorrCtx;
+
+// quadratic gamma: v + ((v - 2048) ^ 2 - 1.0) * gamma
+static int apply_gamma_curve(int v, int gamma)
+{
+    int d = clamp_s16((v - 2048) * 16);
+    d = clamp_s16(mulhi_s16(d, d) - 0x4000);
+    return clamp_s16(v + mulhi_s16(d, -gamma * 16));
+}
 
 static void __cdecl color_corr_mt(int tid, int tnum, void *p1, void *p2)
 {
@@ -1194,25 +1239,12 @@ static void __cdecl color_corr_mt(int tid, int tnum, void *p1, void *p2)
         PIXEL_YC *row = c->ycp + (size_t)y * (size_t)c->stride;
         for (x = 0; x < c->w; x++)
         {
-            int yv = (int)row[x].y;
-            int cb = (int)row[x].cb;
-            int cr = (int)row[x].cr;
-            int ny, ncb, ncr;
-
-            if (c->use_y_lut && yv >= 0 && yv <= 4096)
-            {
-                ny = c->y_lut[yv];
-            }
-            else
-            {
-                ny = ((yv * c->y_gain_q14) >> 14) + c->y_off;
-            }
-            ncb = (cb * c->c00_q14 + cr * c->c01_q14 + 8192) >> 14;
-            ncr = (cb * c->c10_q14 + cr * c->c11_q14 + 8192) >> 14;
-
-            row[x].y = clamp_s16(ny);
-            row[x].cb = clamp_s16(ncb);
-            row[x].cr = clamp_s16(ncr);
+            int yv = clamp_s16(gain_s16(row[x].y, c->y_gain) + c->y_off);
+            if (c->gamma)
+                yv = apply_gamma_curve(yv, c->gamma);
+            row[x].y = (short)yv;
+            row[x].cb = (short)gain_s16(row[x].cb, c->cb_gain);
+            row[x].cr = (short)gain_s16(row[x].cr, c->cr_gain);
         }
     }
 }
@@ -1220,8 +1252,7 @@ static void __cdecl color_corr_mt(int tid, int tnum, void *p1, void *p2)
 static BOOL __cdecl proc_color_corr(FILTER *fp, FILTER_PROC_INFO *fpip)
 {
     ColorCorrCtx ctx;
-    int bright, cont, gamma, luma, sat, hue, i;
-    double sat_f, ang, cs, sn, exp_g;
+    int bright, cont, gamma, luma, sat, hue;
 
     if (!fp || !fpip || !fp->track || fpip->w <= 0 || fpip->h <= 0)
         return FALSE;
@@ -1234,36 +1265,16 @@ static BOOL __cdecl proc_color_corr(FILTER *fp, FILTER_PROC_INFO *fpip)
     if ((bright | cont | gamma | luma | sat | hue) == 0)
         return TRUE;
 
+    // contrast also scales the chroma, and hue shifts the cb / cr gains in opposite directions
     ctx.ycp = fpip->ycp_edit;
     ctx.stride = fpip->max_w;
     ctx.w = fpip->w;
     ctx.h = fpip->h;
-    ctx.y_off = (((cont + 256) * bright * 16) >> 8) - cont * 8;
-    ctx.y_gain_q14 = clamp_i32((luma + 256 + cont) * 64, 0, 0x7fff);
-    ctx.use_y_lut = TRUE;
-
-    exp_g = (gamma >= 0) ? (256.0 / (256.0 + (double)gamma))
-                         : ((256.0 - (double)gamma) / 256.0);
-    for (i = 0; i <= 4096; i++)
-    {
-        double v = ((double)(i * ctx.y_gain_q14) / 16384.0) + (double)ctx.y_off;
-        if (gamma != 0 && v > 0.0)
-        {
-            double norm = v / 4096.0;
-            if (norm < 1.0)
-                v = pow(norm, exp_g) * 4096.0;
-        }
-        ctx.y_lut[i] = clamp_i32((int)floor(v + 0.5), -32768, 32767);
-    }
-
-    sat_f = (double)(sat + 256) / 256.0;
-    ang = ((double)hue * M_PI) / 256.0;
-    cs = cos(ang) * sat_f;
-    sn = sin(ang) * sat_f;
-    ctx.c00_q14 = (int)floor(cs * 16384.0 + 0.5);
-    ctx.c01_q14 = (int)floor(-sn * 16384.0 + 0.5);
-    ctx.c10_q14 = (int)floor(sn * 16384.0 + 0.5);
-    ctx.c11_q14 = (int)floor(cs * 16384.0 + 0.5);
+    ctx.y_off = ((cont + 256) * bright * 16) / 256 - cont * 8;
+    ctx.y_gain = clamp_i32((luma + 256 + cont) * 64, 0, 0x7fff);
+    ctx.cb_gain = clamp_i32((sat + 256 + cont + hue) * 64, 0, 0x7fff);
+    ctx.cr_gain = clamp_i32((sat + 256 + cont - hue) * 64, 0, 0x7fff);
+    ctx.gamma = gamma;
 
     if (fp->exfunc && fp->exfunc->exec_multi_thread_func)
         fp->exfunc->exec_multi_thread_func(color_corr_mt, &ctx, NULL);
@@ -1320,38 +1331,26 @@ typedef struct ExtColorCorrCtx
     PIXEL_YC *ycp;
     int stride;
     int w, h;
-    int y_offs, y_gain_q12;
-    int cb_offs, cb_gain_q12;
-    int cr_offs, cr_gain_q12;
+    int yc_offs[3], yc_gain[3]; // y, cb, cr (gain 0x4000 = 1.0)
     BOOL has_rgb;
-    int r_lut[4097];
-    int g_lut[4097];
-    int b_lut[4097];
+    int rgb_offs[3], rgb_gain[3], rgb_gamma[3]; // r, g, b
 } ExtColorCorrCtx;
-
-static void build_ext_rgb_lut(int lut[4097], int offs, int gain, int gamm)
-{
-    int i;
-    double exp_g = (gamm >= 0) ? (256.0 / (256.0 + (double)gamm))
-                               : ((256.0 - (double)gamm) / 256.0);
-    double gf = (double)(gain + 256) / 256.0;
-    double of = (double)(offs * 16);
-
-    for (i = 0; i <= 4096; i++)
-    {
-        double v = (double)i * gf + of;
-        if (gamm != 0 && v > 0.0 && v < 4096.0)
-        {
-            v = pow(v / 4096.0, exp_g) * 4096.0;
-        }
-        lut[i] = clamp_i32((int)floor(v + 0.5), 0, 4096);
-    }
-}
 
 static void __cdecl ext_color_corr_mt(int tid, int tnum, void *p1, void *p2)
 {
+    // columns: y, cb, cr
+    static const int k_yc_to_rgb[3][3] = {
+        {16320, 0, 22881},
+        {16320, -5616, -11655},
+        {16320, 28919, 0}};
+    // columns: r, g, b
+    static const int k_rgb_to_yc[3][3] = {
+        {4918, 9655, 1875},
+        {-2775, -5449, 8224},
+        {8224, -6887, -1337}};
+    static const int k_yc_round[3] = {-3, 1, 1};
     ExtColorCorrCtx *c = (ExtColorCorrCtx *)p1;
-    int y, x;
+    int y, x, i;
     (void)p2;
 
     for (y = tid; y < c->h; y += tnum)
@@ -1359,29 +1358,37 @@ static void __cdecl ext_color_corr_mt(int tid, int tnum, void *p1, void *p2)
         PIXEL_YC *row = c->ycp + (size_t)y * (size_t)c->stride;
         for (x = 0; x < c->w; x++)
         {
-            int yv = (((int)row[x].y + c->y_offs) * c->y_gain_q12 + 2048) >> 12;
-            int cb = (((int)row[x].cb + c->cb_offs) * c->cb_gain_q12 + 2048) >> 12;
-            int cr = (((int)row[x].cr + c->cr_offs) * c->cr_gain_q12 + 2048) >> 12;
+            int yc[3], rgb[3];
+            yc[0] = row[x].y;
+            yc[1] = row[x].cb;
+            yc[2] = row[x].cr;
+            for (i = 0; i < 3; i++)
+                yc[i] = clamp_s16(gain_s16(yc[i], c->yc_gain[i]) + c->yc_offs[i]);
 
             if (c->has_rgb)
             {
-                // BT.601 12-bit YC48 <-> RGB12 (exact inverse of aviutl's yc2rgb/rgb2yc)
-                int r12 = clamp_i32(yv + ((5743 * cr + 2048) >> 12), 0, 4096);
-                int g12 = clamp_i32(yv - ((1410 * cb + 2925 * cr + 2048) >> 12), 0, 4096);
-                int b12 = clamp_i32(yv + ((7258 * cb + 2048) >> 12), 0, 4096);
-
-                r12 = c->r_lut[r12];
-                g12 = c->g_lut[g12];
-                b12 = c->b_lut[b12];
-
-                yv = (1225 * r12 + 2404 * g12 + 467 * b12 + 2048) >> 12;
-                cb = (-691 * r12 - 1357 * g12 + 2048 * b12 + 2048) >> 12;
-                cr = (2048 * r12 - 1715 * g12 - 333 * b12 + 2048) >> 12;
+                for (i = 0; i < 3; i++)
+                    yc[i] = clamp_s16(yc[i] * 4);
+                for (i = 0; i < 3; i++)
+                {
+                    int v = clamp_s16(mulhi_s16(yc[0], k_yc_to_rgb[i][0]) + 3 +
+                                      mulhi_s16(yc[1], k_yc_to_rgb[i][1]) +
+                                      mulhi_s16(yc[2], k_yc_to_rgb[i][2]));
+                    v = clamp_s16(gain_s16(v, c->rgb_gain[i]) + c->rgb_offs[i]);
+                    v = apply_gamma_curve(v, c->rgb_gamma[i]);
+                    rgb[i] = clamp_s16(v * 4);
+                }
+                for (i = 0; i < 3; i++)
+                {
+                    yc[i] = clamp_s16(mulhi_s16(rgb[2], k_rgb_to_yc[i][2]) + k_yc_round[i] +
+                                      mulhi_s16(rgb[1], k_rgb_to_yc[i][1]) +
+                                      mulhi_s16(rgb[0], k_rgb_to_yc[i][0]));
+                }
             }
 
-            row[x].y = clamp_s16(yv);
-            row[x].cb = clamp_s16(cb);
-            row[x].cr = clamp_s16(cr);
+            row[x].y = (short)yc[0];
+            row[x].cb = (short)yc[1];
+            row[x].cr = (short)yc[2];
         }
     }
 }
@@ -1404,38 +1411,33 @@ static BOOL __cdecl proc_ext_color_corr(FILTER *fp, FILTER_PROC_INFO *fpip)
     ctx.w = fpip->w;
     ctx.h = fpip->h;
 
-    ctx.y_offs = fp->track[0] * 16;
-    ctx.y_gain_q12 = (fp->track[1] + 256) * 16;
-    ctx.cb_offs = fp->track[2] * 8;
-    ctx.cb_gain_q12 = (fp->track[3] + 256) * 16;
-    ctx.cr_offs = fp->track[4] * 8;
-    ctx.cr_gain_q12 = (fp->track[5] + 256) * 16;
+    for (i = 0; i < 3; i++)
+    {
+        ctx.yc_offs[i] = fp->track[i * 2] * 16;
+        ctx.yc_gain[i] = fp->track[i * 2 + 1] * 64 + 0x4000;
+        ctx.rgb_offs[i] = fp->track[6 + i * 3] * 16;
+        ctx.rgb_gain[i] = min(fp->track[7 + i * 3] * 64 + 0x4000, 0x7fff);
+        ctx.rgb_gamma[i] = fp->track[8 + i * 3];
+        ctx.has_rgb |= (fp->track[6 + i * 3] | fp->track[7 + i * 3] | fp->track[8 + i * 3]) != 0;
+    }
 
-    // 0x0040f820 exact TV->PC and PC->TV scale presets
+    // 0x0040f820 TV->PC and PC->TV presets
     if (fp->check[1]) // TV -> PC
     {
-        ctx.y_offs -= 0x100;
-        ctx.y_gain_q12 = (ctx.y_gain_q12 * 255 + 109) / 219;
-        ctx.cb_gain_q12 = (ctx.cb_gain_q12 * 255 + 112) / 224;
-        ctx.cr_gain_q12 = (ctx.cr_gain_q12 * 255 + 112) / 224;
+        ctx.yc_offs[0] -= 298;
+        ctx.yc_gain[0] += 2693;
+        ctx.yc_gain[1] += 2267;
+        ctx.yc_gain[2] += 2267;
     }
     else if (fp->check[2]) // PC -> TV
     {
-        ctx.y_gain_q12 = (ctx.y_gain_q12 * 219 + 127) / 255;
-        ctx.y_offs += 0x100;
-        ctx.cb_gain_q12 = (ctx.cb_gain_q12 * 224 + 127) / 255;
-        ctx.cr_gain_q12 = (ctx.cr_gain_q12 * 224 + 127) / 255;
+        ctx.yc_offs[0] += 256;
+        ctx.yc_gain[0] -= 2313;
+        ctx.yc_gain[1] -= 1992;
+        ctx.yc_gain[2] -= 1992;
     }
-
-    ctx.has_rgb = (fp->track[6] | fp->track[7] | fp->track[8] |
-                   fp->track[9] | fp->track[10] | fp->track[11] |
-                   fp->track[12] | fp->track[13] | fp->track[14]) != 0;
-    if (ctx.has_rgb)
-    {
-        build_ext_rgb_lut(ctx.r_lut, fp->track[6], fp->track[7], fp->track[8]);
-        build_ext_rgb_lut(ctx.g_lut, fp->track[9], fp->track[10], fp->track[11]);
-        build_ext_rgb_lut(ctx.b_lut, fp->track[12], fp->track[13], fp->track[14]);
-    }
+    for (i = 0; i < 3; i++)
+        ctx.yc_gain[i] = min(ctx.yc_gain[i], 0x7fff);
 
     if (fp->exfunc && fp->exfunc->exec_multi_thread_func)
         fp->exfunc->exec_multi_thread_func(ext_color_corr_mt, &ctx, NULL);
