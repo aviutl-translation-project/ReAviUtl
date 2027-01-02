@@ -36,7 +36,79 @@ ReAviUtl は AviUtl（日本の YTPMV ソフト、**KENくん氏による AviUtl
 
 ## プラグインの移植
 
-準備中
+Windows 用のプラグインバイナリはネイティブ Linux 版では読み込めないため、プラグインのソースコードが必要です。[pawin32](https://github.com/aviutl-translation-project/pawin32) を使って x86_64 の ELF 共有オブジェクトとして再ビルドします。拡張子は `.auf` / `.aui` / `.auo` / `.auc` のままです。
+
+### ビルド設定
+
+ReAviUtl と同じ ABI フラグでコンパイルしてください。次の `CMakeLists.txt` は `myfilter.auf` というフィルタをビルドします。
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(myfilter C)
+
+set(PAWIN32_DIR "" CACHE PATH "Path to pawin32")
+set(REAVIUTL_DIR "" CACHE PATH "Path to ReAviUtl")
+
+add_library(myfilter MODULE myfilter.c)
+set_target_properties(myfilter PROPERTIES PREFIX "" SUFFIX ".auf")
+target_include_directories(myfilter PRIVATE "${PAWIN32_DIR}/include" "${REAVIUTL_DIR}/include")
+target_compile_definitions(myfilter PRIVATE _WIN32=1 _WIN64=1 REAVIUTL_X64=1)
+target_compile_options(myfilter PRIVATE -fshort-wchar -mavx2 -mfma -include windows.h)
+target_link_libraries(myfilter PRIVATE "${PAWIN32_DIR}/build/libpawin32.so")
+```
+
+輝度を半分にする最小のフィルタ：
+
+```c
+#include <windows.h>
+#include "filter.h"
+
+static BOOL func_proc(FILTER *fp, FILTER_PROC_INFO *fpip)
+{
+    for (int y = 0; y < fpip->h; y++) {
+        PIXEL_YC *row = fpip->ycp_edit + y * fpip->max_w; // 行の幅は w ではなく max_w
+        for (int x = 0; x < fpip->w; x++)
+            row[x].y /= 2;
+    }
+    return TRUE;
+}
+
+static FILTER filter = {
+    .flag = FILTER_FLAG_EX_INFORMATION,
+    .name = "Half brightness",
+    .func_proc = func_proc,
+};
+
+__declspec(dllexport) FILTER *__stdcall GetFilterTable(void)
+{
+    return &filter;
+}
+```
+
+### エントリーポイント
+
+| プラグイン | エクスポート |
+| --- | --- |
+| フィルタ (`.auf`) | `GetFilterTable` または `GetFilterTableList`（任意で `YUY2` 版） |
+| 入力 (`.aui`) | `GetInputPluginTable` |
+| 出力 (`.auo`) | `GetOutputPluginTable` |
+| 色変換 (`.auc`) | `GetColorPluginTable` または `GetColorPluginTableYUY2` |
+
+C++ ではエクスポート関数を `extern "C"` で囲んでください。`-fvisibility=hidden` を使う場合は、`__declspec(dllexport)` を付けてください。
+
+### よくある問題
+
+- x86_64 Linux では **`long` は 64 ビット**です（Windows では 32 ビット）。ファイル形式や共有する構造体には `LONG`、`DWORD`、`<stdint.h>` の型を使ってください。
+- **ポインタは `int` や `DWORD` に収まりません。** `INT_PTR`、`DWORD_PTR`、`LONG_PTR` を使ってください。
+- **x86 の構造体オフセットやサイズを直接書かないでください。** 64 ビットではレイアウトが異なるため、`include/` のヘッダーを使ってください。
+- **インラインアセンブリ：** MSVC の `__asm` ブロックは書き直しが必要です（組み込み関数を推奨）。
+- **SEH は機能しません。** pawin32 では `__try` / `__except` は単なる分岐になるため、プラグインがクラッシュすると ReAviUtl も終了します。
+- **ワイド文字列：** `-fshort-wchar` により `wchar_t` は 16 ビットになりますが、glibc の `wcs*` 関数は 32 ビットを想定しています。ワイド文字列を渡さないでください。
+- `#include` のパスを含め、**ファイル名は大文字と小文字が区別されます。**
+- **未実装の Win32 関数：** pawin32 は API の一部のみを実装しています。未解決のシンボルがあるとプラグインは読み込まれません。`ldd -r myfilter.auf` で確認してください。
+- **リソース：** `.rc` ファイルは `python3 pawin32/tools/rc2c.py <名前> input.rc output.c` で C に変換し、出力をソースに追加してください。
+
+ビルドしたプラグインは `reaviutl64` と同じ場所の `plugins/` にコピーしてください。
 
 # ビルド
 

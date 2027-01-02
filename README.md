@@ -36,7 +36,79 @@ TBA
 
 ## Porting Plugins
 
-TBA
+Windows plugin binaries can't be loaded by the native Linux build, so you need the plugin's source code. Plugins are rebuilt as x86_64 ELF shared objects against [pawin32](https://github.com/aviutl-translation-project/pawin32), keeping the `.auf` / `.aui` / `.auo` / `.auc` extension.
+
+### Build setup
+
+Compile the plugin with the same ABI flags as ReAviUtl. This `CMakeLists.txt` builds a filter called `myfilter.auf`:
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(myfilter C)
+
+set(PAWIN32_DIR "" CACHE PATH "Path to pawin32")
+set(REAVIUTL_DIR "" CACHE PATH "Path to ReAviUtl")
+
+add_library(myfilter MODULE myfilter.c)
+set_target_properties(myfilter PROPERTIES PREFIX "" SUFFIX ".auf")
+target_include_directories(myfilter PRIVATE "${PAWIN32_DIR}/include" "${REAVIUTL_DIR}/include")
+target_compile_definitions(myfilter PRIVATE _WIN32=1 _WIN64=1 REAVIUTL_X64=1)
+target_compile_options(myfilter PRIVATE -fshort-wchar -mavx2 -mfma -include windows.h)
+target_link_libraries(myfilter PRIVATE "${PAWIN32_DIR}/build/libpawin32.so")
+```
+
+A minimal filter that halves the brightness:
+
+```c
+#include <windows.h>
+#include "filter.h"
+
+static BOOL func_proc(FILTER *fp, FILTER_PROC_INFO *fpip)
+{
+    for (int y = 0; y < fpip->h; y++) {
+        PIXEL_YC *row = fpip->ycp_edit + y * fpip->max_w; // stride is max_w, not w
+        for (int x = 0; x < fpip->w; x++)
+            row[x].y /= 2;
+    }
+    return TRUE;
+}
+
+static FILTER filter = {
+    .flag = FILTER_FLAG_EX_INFORMATION,
+    .name = "Half brightness",
+    .func_proc = func_proc,
+};
+
+__declspec(dllexport) FILTER *__stdcall GetFilterTable(void)
+{
+    return &filter;
+}
+```
+
+### Entry points
+
+| Plugin | Export |
+| --- | --- |
+| Filter (`.auf`) | `GetFilterTable` or `GetFilterTableList` (optional `YUY2` variants) |
+| Input (`.aui`) | `GetInputPluginTable` |
+| Output (`.auo`) | `GetOutputPluginTable` |
+| Color (`.auc`) | `GetColorPluginTable` or `GetColorPluginTableYUY2` |
+
+In C++, wrap exports in `extern "C"`. Don't hide them with `-fvisibility=hidden` unless they are marked `__declspec(dllexport)`.
+
+### Things that commonly break
+
+- **`long` is 64-bit** on x86_64 Linux (32-bit on Windows). Use `LONG`, `DWORD` or `<stdint.h>` types for file formats and shared structs.
+- **Pointers don't fit in `int` or `DWORD`.** Use `INT_PTR`, `DWORD_PTR` or `LONG_PTR`.
+- **Don't hardcode x86 struct offsets or sizes.** The 64-bit layouts differ; use the headers in `include/`.
+- **Inline assembly:** MSVC `__asm` blocks must be rewritten, preferably as intrinsics.
+- **SEH does nothing.** pawin32 turns `__try` / `__except` into a plain branch, so a crash in a plugin takes down ReAviUtl.
+- **Wide strings:** `-fshort-wchar` makes `wchar_t` 16-bit, but glibc's `wcs*` functions expect 32-bit. Don't pass wide strings to them.
+- **Filenames are case-sensitive**, including `#include` paths.
+- **Missing Win32 functions:** pawin32 only implements part of the API. Unresolved symbols make the plugin fail to load; check with `ldd -r myfilter.auf`.
+- **Resources:** `.rc` files are converted to C with `python3 pawin32/tools/rc2c.py <name> input.rc output.c`; add the output to your sources.
+
+Copy the built plugin into `plugins/` next to `reaviutl64`.
 
 # Building
 
