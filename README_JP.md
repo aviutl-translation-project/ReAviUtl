@@ -18,6 +18,7 @@ ReAviUtl は AviUtl（日本の YTPMV ソフト、**KENくん氏による AviUtl
 - [ビルド](#ビルド)
   - [Windows](#windows)
   - [Linux（ネイティブ）](#linuxネイティブ)
+  - [ダークモード（Linux）](#ダークモードlinux)
 
 
 # プラグイン
@@ -162,3 +163,16 @@ cmake --build build-linux
 ```
 
 `build-linux/reaviutl64` と同じフォルダーに `libpawin32.so` を配置し、ネイティブ Linux x86_64 版の `.auf` / `.aui` / `.auo` プラグインを `plugins/` フォルダーに配置してください。
+
+## ダークモード（Linux）
+
+[DarkenWindow（黒窓）](https://github.com/hebiiro/AviUtl-Plugin-DarkenWindow)は Windows のテーマ機能と描画フックに依存しているため、ネイティブ Linux 版では動作しません。Linux ユーザー向けの代替として、[pawin32-reaviutl](https://github.com/aviutl-translation-project/pawin32-reaviutl) が簡易的なダークモードを提供しています。DarkenWindow のスキンは読み込めません。
+
+`-DPAWIN32_DIR` に `pawin32-reaviutl` を指定して ReAviUtl をビルドし、その `libpawin32.so` を `reaviutl64` と同じ場所にコピーして、同じフォルダーに `theme.conf` を作成してください。
+
+```
+theme=Adwaita:dark
+dark=1
+```
+
+一部のアイコンやコントロールはまだ見づらい場合があります。すべての設定項目は [pawin32-reaviutl の README](https://github.com/aviutl-translation-project/pawin32-reaviutl#themes) を参照してください。

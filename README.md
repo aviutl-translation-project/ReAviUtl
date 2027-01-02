@@ -18,6 +18,7 @@ The current progress is around 98% complete.
 - [Building](#building)
   - [Windows](#windows)
   - [Linux (Native)](#linux-native)
+  - [Dark mode (Linux)](#dark-mode-linux)
 
 
 # Plugins
@@ -162,3 +163,16 @@ cmake --build build-linux
 ```
 
 Copy `libpawin32.so` next to `build-linux/reaviutl64` and place native Linux x86_64 `.auf`/`.aui`/`.auo` plugins in `plugins/`.
+
+## Dark mode (Linux)
+
+[DarkenWindow](https://github.com/hebiiro/AviUtl-Plugin-DarkenWindow) does not work on the native Linux build, because it depends on Windows theme and drawing hooks. As an alternative for Linux users, [pawin32-reaviutl](https://github.com/aviutl-translation-project/pawin32-reaviutl) provides a basic dark mode. It does not load DarkenWindow skins.
+
+Build ReAviUtl with `-DPAWIN32_DIR` pointing to `pawin32-reaviutl`, copy its `libpawin32.so` next to `reaviutl64`, and create `theme.conf` in the same folder:
+
+```
+theme=Adwaita:dark
+dark=1
+```
+
+Some icons and controls are still hard to see. See the [pawin32-reaviutl README](https://github.com/aviutl-translation-project/pawin32-reaviutl#themes) for all options.
